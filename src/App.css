@@ -567,3 +567,108 @@
   margin-top: 36px;
   text-align: center;
 }
+
+/* ---------- lyrics ---------- */
+.sheet-tabs {
+  margin: 18px 0 10px;
+}
+.lyrics-panel {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+}
+.lyrics-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.lyrics-bar .input {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  color: var(--text);
+  font: inherit;
+}
+.lyrics-bar select {
+  max-width: 100%;
+  flex: 1 1 200px;
+}
+.lyrics-sync {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.lyrics {
+  position: relative;
+  max-height: 62vh;
+  overflow-y: auto;
+  padding: 4px 2px 40vh;
+  scroll-padding: 20px;
+  overscroll-behavior: contain;
+}
+.lyrics.plain {
+  white-space: pre-wrap;
+  font: inherit;
+  line-height: 1.7;
+  padding-bottom: 8px;
+}
+.lyr-row {
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 1.05rem;
+  line-height: 1.35;
+  color: var(--text);
+  opacity: 0.85;
+  transition: background 0.2s, opacity 0.2s;
+}
+.lyr-row.seekable {
+  cursor: pointer;
+}
+.lyr-row.seekable:hover {
+  background: var(--bg-2);
+}
+.lyr-row.current {
+  background: var(--card-2);
+  opacity: 1;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.lyr-anchor {
+  /* inline-block's baseline is its last line (the word), so it lines up with plain text */
+  display: inline-block;
+  vertical-align: baseline;
+}
+.lyr-chord {
+  display: block;
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 0.85rem;
+  line-height: 1.3;
+  white-space: nowrap;
+  padding-right: 0.4em;
+}
+.lyr-text {
+  white-space: pre-wrap;
+}
+.lyr-row.instr {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.lyr-chord-inline {
+  color: var(--accent);
+  font-weight: 700;
+  margin-right: 0.8em;
+}
+.attribution {
+  margin: 10px 0 0;
+}
+.attribution a {
+  color: var(--accent);
+}

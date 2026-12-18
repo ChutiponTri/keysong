@@ -2,17 +2,17 @@
  * Single source of truth for the Content-Security-Policy.
  * Run `npm run headers` after editing to regenerate public/_headers and vercel.json.
  *
- * The only third-party origins are YouTube's official player API (script),
- * the privacy-enhanced embed (frame) and video thumbnails (img).
- * No connect-src to anything but self: the app makes no network requests
- * of its own, and audio never leaves the device.
+ * Third-party origins: YouTube's official player API (script), the
+ * privacy-enhanced embed (frame), video thumbnails (img) and the LRCLIB
+ * lyrics API (connect, receives only the song title). Audio files never
+ * leave the device.
  */
 export const CSP: string[] = [
   "default-src 'self'",
   "script-src 'self' https://www.youtube.com https://s.ytimg.com",
   "frame-src https://www.youtube-nocookie.com https://www.youtube.com",
   "worker-src 'self'",
-  "connect-src 'self'",
+  "connect-src 'self' https://lrclib.net",
   "img-src 'self' data: https://i.ytimg.com",
   "media-src 'self' blob:",
   "style-src 'self'",

@@ -2,7 +2,10 @@ import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from
 import type { AnalysisResult, ChordEvent } from '../dsp/analyze.ts'
 import { MAJOR_SCALE, MINOR_SCALE, mod12, pcName } from '../dsp/music.ts'
 import { buildBars, chordIndexAt, download, exportJson, exportText, formatTime, makeView, type ViewOptions } from '../lib/sheet.ts'
+import { lyricsChordText } from '../lib/lyrics.ts'
 import type { Playback } from '../types.ts'
+import { useLyrics } from '../lib/useLyrics.ts'
+import { LyricsPanel } from './Lyrics.tsx'
 
 interface Props {
   result: AnalysisResult
@@ -38,6 +41,10 @@ export function Results({ result, live, title, playback, options, onOptions }: P
   const view = useMemo(() => makeView(result, options), [result, options])
   const bars = useMemo(() => buildBars(result), [result])
   const time = usePlaybackTime(playback)
+  const lyrics = useLyrics(title, result.duration, result.chords, view.name)
+  const [sheetMode, setSheetMode] = useState<'grid' | 'lyrics' | null>(null)
+  // default to lyrics + chords when synced lyrics were found
+  const mode = sheetMode ?? (lyrics.rows ? 'lyrics' : 'grid')
   const idx = chordIndexAt(result.chords, time)
   const current = idx >= 0 ? result.chords[idx] : null
   let next: ChordEvent | null = null
@@ -184,7 +191,14 @@ export function Results({ result, live, title, playback, options, onOptions }: P
           </select>
         </label>
         <div className="spacer" />
-        <button type="button" className="btn small" onClick={() => download(`${baseName} - chords.txt`, exportText(baseName, result, view, options), 'text/plain')}>
+        <button type="button" className="btn small" onClick={() =>
+            download(
+              `${baseName} - chords.txt`,
+              exportText(baseName, result, view, options) +
+                (lyrics.rows ? `\n\nLyrics with chords (${lyrics.track?.artist} – ${lyrics.track?.track}, via LRCLIB)\n\n${lyricsChordText(lyrics.rows)}\n` : ''),
+              'text/plain',
+            )
+          }>
           Export .txt
         </button>
         <button type="button" className="btn small" onClick={() => download(`${baseName} - chords.json`, exportJson(baseName, result, view), 'application/json')}>
@@ -192,6 +206,18 @@ export function Results({ result, live, title, playback, options, onOptions }: P
         </button>
       </div>
 
+      <div className="tabs sheet-tabs" role="group" aria-label="Sheet view">
+        <button type="button" className={`tab${mode === 'grid' ? ' active' : ''}`} aria-pressed={mode === 'grid'} onClick={() => setSheetMode('grid')}>
+          Chord grid
+        </button>
+        <button type="button" className={`tab${mode === 'lyrics' ? ' active' : ''}`} aria-pressed={mode === 'lyrics'} onClick={() => setSheetMode('lyrics')}>
+          Lyrics + chords{lyrics.loading ? ' …' : ''}
+        </button>
+      </div>
+
+      {mode === 'lyrics' && <LyricsPanel lyrics={lyrics} time={time} playback={playback} duration={result.duration} />}
+
+      {mode === 'grid' && (
       <div className="sheet" aria-label="Chord sheet">
         {bars.map((bar, bi) => (
           <button
@@ -216,6 +242,7 @@ export function Results({ result, live, title, playback, options, onOptions }: P
           </button>
         ))}
       </div>
+      )}
 
       {used.length > 0 && (
         <div className="used">

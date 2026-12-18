@@ -66,7 +66,7 @@ export default function App() {
             <p className="tagline">Key &amp; chord detection from a YouTube link or an MP3</p>
           </div>
         </div>
-        <span className="badge" title="Audio files are analysed on your device. No database, no accounts, no tracking.">
+        <span className="badge" title="Audio files are analysed on your device. No database, no accounts, no tracking. Lyrics are looked up on LRCLIB by song title.">
           🔒 Private · no tracking
         </span>
       </header>
@@ -134,7 +134,8 @@ export default function App() {
                 <h2>Under the hood</h2>
                 <p className="muted">
                   Tuning estimation → harmonic note transcription (NNLS chroma) → beat tracking → beat-synchronous chord
-                  recognition with an HMM → key detection from pitch profiles <i>and</i> chord function. It runs in a background
+                  recognition with an HMM → key detection from pitch profiles <i>and</i> chord function. Time-synced lyrics
+                  from LRCLIB get the chords placed over the words. It runs in a background
                   worker in your browser. Files are never uploaded; for YouTube links the server only fetches the audio. There is
                   no database.
                 </p>
