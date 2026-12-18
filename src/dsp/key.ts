@@ -94,14 +94,17 @@ export interface TimedChord {
 export function chordKeyScores(chords: TimedChord[]): Float64Array {
   const out = new Float64Array(24)
   const voiced = chords.filter((c) => c.label.root >= 0 && c.duration > 0)
-  const total = voiced.reduce((a, c) => a + c.duration, 0)
+  // √duration: closer to "how often" than "how long", so one long (or
+  // wrongly merged) chord cannot outvote a recurring tonic
+  const w = (c: TimedChord) => Math.pow(c.duration, KEY_PARAMS.durationPower)
+  const total = voiced.reduce((a, c) => a + w(c), 0)
   if (total <= 0) return out
   const first = voiced[0]
   const last = voiced[voiced.length - 1]
   for (let k = 0; k < 24; k++) {
     const { tonic, mode } = keyFromIndex(k)
     let s = 0
-    for (const c of voiced) s += c.duration * chordWeight(c.label, tonic, mode)
+    for (const c of voiced) s += w(c) * chordWeight(c.label, tonic, mode)
     s /= total
     const isTonic = (c: TimedChord) =>
       mod12(c.label.root) === tonic &&
@@ -115,11 +118,19 @@ export function chordKeyScores(chords: TimedChord[]): Float64Array {
   return out
 }
 
-export function rankKeys(chromaScores: Float64Array, chordScores: Float64Array, chordWeight = 1): KeyCandidate[] {
+/** Key-model weights (tuned on synthetic + real recordings, see tests/). */
+export const KEY_PARAMS = {
+  /** pitch-profile evidence relative to chord function (profiles over-reward the loudest pitch class in real mixes) */
+  chromaWeight: 0.4,
+  /** chord weight = duration^durationPower (0.5: "how often" rather than "how long") */
+  durationPower: 0.5,
+}
+
+export function rankKeys(chromaScores: Float64Array, chordScores: Float64Array): KeyCandidate[] {
   const total = new Float64Array(24)
   let mx = -Infinity
   for (let k = 0; k < 24; k++) {
-    total[k] = chromaScores[k] + chordWeight * chordScores[k]
+    total[k] = KEY_PARAMS.chromaWeight * chromaScores[k] + chordScores[k]
     if (total[k] > mx) mx = total[k]
   }
   const TEMP = 14

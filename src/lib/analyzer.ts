@@ -67,22 +67,6 @@ export class AnalyzerClient {
     return this.request((id) => [{ type: 'analyze', id, samples, sampleRate }, [samples.buffer]], onProgress)
   }
 
-  liveStart(sampleRate: number) {
-    this.send({ type: 'live-start', sampleRate })
-  }
-
-  liveChunk(samples: Float32Array) {
-    this.send({ type: 'live-chunk', samples }, [samples.buffer])
-  }
-
-  liveAnalyze(final: boolean, onProgress?: ProgressFn) {
-    return this.request((id) => [{ type: 'live-analyze', id, final }, []], onProgress)
-  }
-
-  liveReset() {
-    this.send({ type: 'live-reset' })
-  }
-
   dispose() {
     this.failAll(new Error('Cancelled.'))
     this.worker.terminate()

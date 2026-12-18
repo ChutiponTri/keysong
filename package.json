@@ -9,7 +9,10 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "node tests/run.ts",
-    "headers": "node scripts/gen-headers.ts"
+    "headers": "node scripts/gen-headers.ts",
+    "server": "node server/index.ts",
+    "start": "npm run build && node server/index.ts",
+    "test:real": "node tests/real-keys.ts"
   },
   "dependencies": {
     "react": "^19.3.1",

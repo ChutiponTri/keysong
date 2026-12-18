@@ -48,7 +48,6 @@ export default function App() {
   }
 
   const sourceProps = {
-    analyzer,
     onResult,
     onStatus: setStatus,
     onPlayback: setPlayback,
@@ -64,11 +63,11 @@ export default function App() {
           </span>
           <div>
             <h1>Keysong</h1>
-            <p className="tagline">Key &amp; chord detection from YouTube or MP3, entirely in your browser</p>
+            <p className="tagline">Key &amp; chord detection from a YouTube link or an MP3</p>
           </div>
         </div>
-        <span className="badge" title="No uploads, no server, no database, no tracking">
-          🔒 100% local
+        <span className="badge" title="Audio files are analysed on your device. No database, no accounts, no tracking.">
+          🔒 Private · no tracking
         </span>
       </header>
 
@@ -94,7 +93,7 @@ export default function App() {
             ))}
           </div>
           <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-            {tab === 'youtube' ? <YouTubeSource key="yt" {...sourceProps} /> : <FileSource key="file" {...sourceProps} />}
+            {tab === 'youtube' ? <YouTubeSource key="yt" {...sourceProps} /> : <FileSource key="file" analyzer={analyzer} {...sourceProps} />}
           </div>
 
           {status.kind === 'busy' && (
@@ -123,8 +122,8 @@ export default function App() {
                 <h2>How it works</h2>
                 <ol>
                   <li>
-                    <b>YouTube:</b> paste a link and press <i>Start listening</i>. The browser asks to share this tab’s audio, and
-                    the song is analysed as it plays.
+                    <b>YouTube:</b> paste a link and press <i>Analyse</i>. The server fetches the audio and analyses the whole song
+                    in seconds, then you can play the video along with the chord sheet.
                   </li>
                   <li>
                     <b>MP3 / audio file:</b> drop it in. Decoding and analysis take a few seconds and happen on your device.
@@ -136,7 +135,8 @@ export default function App() {
                 <p className="muted">
                   Tuning estimation → harmonic note transcription (NNLS chroma) → beat tracking → beat-synchronous chord
                   recognition with an HMM → key detection from pitch profiles <i>and</i> chord function. It runs in a background
-                  worker with no server and no database, and nothing you load is uploaded.
+                  worker for files (nothing is uploaded), or on the stateless Keysong server for YouTube links. There is no
+                  database.
                 </p>
               </div>
             </section>

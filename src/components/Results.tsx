@@ -31,7 +31,8 @@ function usePlaybackTime(playback: Playback | null): number {
   return time
 }
 
-const LOW_CONF = 0.3
+// ≈ 15th percentile of chord confidence on real recordings
+const LOW_CONF = 0.16
 
 export function Results({ result, live, title, playback, options, onOptions }: Props) {
   const view = useMemo(() => makeView(result, options), [result, options])

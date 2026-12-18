@@ -16,7 +16,7 @@ import {
   stateLabel,
   type Segment,
 } from './chords.ts'
-import { chordKeyScores, chromaKeyScores, keyFromIndex, keyIndex, rankKeys, type TimedChord } from './key.ts'
+import { KEY_PARAMS, chordKeyScores, chromaKeyScores, keyFromIndex, keyIndex, rankKeys, type TimedChord } from './key.ts'
 import type { ChordLabel, Mode } from './music.ts'
 
 export const ANALYSIS_SR = SR
@@ -136,10 +136,13 @@ function mergeChords(segs: Segment[], states: Int32Array, conf: Float32Array): C
   return out
 }
 
+const signature = (k: { tonic: number; mode: Mode }) => (k.mode === 'major' ? k.tonic : (k.tonic + 3) % 12)
+const sameSignature = (a: { tonic: number; mode: Mode }, b: { tonic: number; mode: Mode }) => signature(a) === signature(b)
+
 /** Sliding-window key tracking with a sticky Viterbi, to report modulations. */
 function keySections(segs: Segment[], states: Int32Array, globalKey: number): KeySection[] {
   const n = segs.length
-  const W = 24 // beats on each side
+  const W = 16 // beats on each side
   if (n < W * 3) return []
   const timed: TimedChord[] = segs.map((s, i) => ({ label: stateLabel(states[i]), duration: s.end - s.start }))
   const obs: Float64Array[] = []
@@ -151,10 +154,10 @@ function keySections(segs: Segment[], states: Int32Array, globalKey: number): Ke
     const cs = chromaKeyScores(chroma)
     const ch = chordKeyScores(timed.slice(lo, hi))
     const o = new Float64Array(24)
-    for (let k = 0; k < 24; k++) o[k] = cs[k] + ch[k] + (k === globalKey ? 0.05 : 0)
+    for (let k = 0; k < 24; k++) o[k] = KEY_PARAMS.chromaWeight * cs[k] + ch[k] + (k === globalKey ? 0.05 : 0)
     obs.push(o)
   }
-  const PEN = 6
+  const PEN = 12
   const BETA = 10
   const back = new Int32Array(n * 24)
   let prev = new Float64Array(24)
@@ -191,12 +194,13 @@ function keySections(segs: Segment[], states: Int32Array, globalKey: number): Ke
     i = j + 1
   }
   // ignore very short excursions; report only genuine modulations
-  const solid = sections.filter((s) => s.end - s.start >= 20)
+  const solid = sections.filter((s) => s.end - s.start >= 30)
   if (solid.length < 2) return []
   const merged: KeySection[] = []
   for (const s of solid) {
     const prevS = merged[merged.length - 1]
-    if (prevS && prevS.tonic === s.tonic && prevS.mode === s.mode) prevS.end = s.end
+    // a flip to the relative major/minor (same key signature) is not a modulation
+    if (prevS && sameSignature(prevS, s)) prevS.end = s.end
     else merged.push({ ...s })
   }
   if (merged.length < 2) return []

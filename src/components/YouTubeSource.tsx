@@ -1,86 +1,40 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { AnalysisResult } from '../dsp/analyze.ts'
-import { MAX_SECONDS } from '../dsp/analyze.ts'
-import type { AnalyzerClient } from '../lib/analyzer.ts'
-import { startTabCapture, tabCaptureSupported, type CaptureSession } from '../lib/capture.ts'
-import { formatTime } from '../lib/sheet.ts'
-import { TimeMap } from '../lib/timemap.ts'
-import { PlayerState, YT_ERRORS, loadYouTubeApi, parseStartSeconds, parseYouTubeId, type YTPlayer } from '../lib/youtube.ts'
+import { analyzeYouTube, serverAvailable } from '../lib/api.ts'
+import { YT_ERRORS, loadYouTubeApi, parseStartSeconds, parseYouTubeId, type YTPlayer } from '../lib/youtube.ts'
 import type { Playback, Status } from '../types.ts'
 
 interface Props {
-  analyzer: AnalyzerClient
   onResult: (r: AnalysisResult | null, live: boolean) => void
   onStatus: (s: Status) => void
   onPlayback: (p: Playback | null) => void
   onTitle: (t: string) => void
 }
 
-/** Audio reaches the capture graph slightly after the player clock advances. */
-const CAPTURE_LATENCY = 0.1
-const LIVE_UPDATE_EVERY = 8
-
-function mapResult(r: AnalysisResult, tm: TimeMap): AnalysisResult {
-  if (tm.isEmpty) return r
-  const m = (t: number) => tm.map(t)
-  const chords = r.chords.map((c) => ({ ...c, start: m(c.start), end: m(c.end) })).filter((c) => c.end > c.start)
-  chords.sort((a, b) => a.start - b.start)
-  const beats = r.beats.map(m).sort((a, b) => a - b)
-  return {
-    ...r,
-    duration: Math.max(m(r.duration), ...chords.map((c) => c.end)),
-    beats,
-    chords,
-    keySections: r.keySections.map((s) => ({ ...s, start: m(s.start), end: m(s.end) })),
-  }
-}
-
-export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitle }: Props) {
+export function YouTubeSource({ onResult, onStatus, onPlayback, onTitle }: Props) {
   const [input, setInput] = useState('')
   const [video, setVideo] = useState<{ id: string; start: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [ready, setReady] = useState(false)
-  const [listening, setListening] = useState(false)
-  const [captured, setCaptured] = useState(0)
+  const [playerError, setPlayerError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [server, setServer] = useState<'checking' | 'ok' | 'missing'>('checking')
   const hostRef = useRef<HTMLDivElement>(null)
-  const playerRef = useRef<YTPlayer | null>(null)
-  const sessionRef = useRef<CaptureSession | null>(null)
-  const capRef = useRef({ active: false, samples: 0, sr: 48000, lastAnalyzeAt: 0, map: new TimeMap() })
-  const finishRef = useRef<() => void>(() => {})
-  const supported = tabCaptureSupported()
-
-  const finish = useCallback(() => {
-    const cap = capRef.current
-    if (!cap.active) return
-    cap.active = false
-    sessionRef.current?.stop()
-    sessionRef.current = null
-    setListening(false)
-    if (cap.samples / cap.sr < 4) {
-      analyzer.liveReset()
-      onStatus({ kind: 'error', message: 'Not enough audio was captured. Let the video play for longer.' })
-      return
-    }
-    onStatus({ kind: 'busy', stage: 'Finalising analysis', frac: 0.5 })
-    analyzer
-      .liveAnalyze(true, (stage, frac) => onStatus({ kind: 'busy', stage, frac }))
-      .then(({ result }) => {
-        onResult(mapResult(result, cap.map), false)
-        onStatus({ kind: 'idle' })
-      })
-      .catch((e: Error) => onStatus({ kind: 'error', message: e.message }))
-  }, [analyzer, onResult, onStatus])
+  const jobRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
-    finishRef.current = finish
-  }, [finish])
+    const ac = new AbortController()
+    void serverAvailable(ac.signal).then((ok) => !ac.signal.aborted && setServer(ok ? 'ok' : 'missing'))
+    return () => ac.abort()
+  }, [])
 
-  // Create / replace the embedded player when the video changes.
+  // cancel an in-flight analysis when leaving the tab
+  useEffect(() => () => jobRef.current?.abort(), [])
+
+  // embedded player: only for listening along and seeking; analysis happens on the server
   useEffect(() => {
     if (!video) return
     let cancelled = false
     let player: YTPlayer | null = null
-    const cap = capRef.current
     loadYouTubeApi()
       .then((YT) => {
         if (cancelled || !hostRef.current) return
@@ -95,32 +49,21 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
           events: {
             onReady: (e) => {
               if (cancelled) return
-              playerRef.current = e.target
-              setReady(true)
-              const title = e.target.getVideoData?.().title
-              onTitle(typeof title === 'string' && title ? title.slice(0, 200) : 'YouTube video')
               onPlayback({
                 getTime: () => e.target.getCurrentTime(),
-                seek: (t) => e.target.seekTo(t, true),
+                seek: (t) => {
+                  e.target.seekTo(t, true)
+                  e.target.playVideo()
+                },
               })
             },
-            onStateChange: (e) => {
-              if (e.data === PlayerState.ENDED && capRef.current.active) finishRef.current()
-            },
-            onError: (e) => setError(YT_ERRORS[e.data] ?? 'The video could not be played.'),
+            onError: (e) => setPlayerError(YT_ERRORS[e.data] ?? 'The video could not be played here.'),
           },
         })
       })
-      .catch((e: Error) => !cancelled && setError(e.message))
+      .catch((e: Error) => !cancelled && setPlayerError(e.message))
     return () => {
       cancelled = true
-      if (cap.active) {
-        cap.active = false
-        sessionRef.current?.stop()
-        sessionRef.current = null
-        analyzer.liveReset()
-      }
-      playerRef.current = null
       onPlayback(null)
       try {
         player?.destroy()
@@ -128,83 +71,47 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
         /* player may not be initialised yet */
       }
     }
-  }, [video, analyzer, onPlayback, onTitle])
+  }, [video, onPlayback])
 
-  useEffect(
-    () => () => {
-      sessionRef.current?.stop()
-    },
-    [],
-  )
-
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault()
     const id = parseYouTubeId(input)
     if (!id) {
       setError('That doesn’t look like a YouTube link. Paste a youtube.com or youtu.be URL.')
       return
     }
+    jobRef.current?.abort()
+    const ac = new AbortController()
+    jobRef.current = ac
     setError(null)
-    setListening(false)
-    setReady(false)
+    setPlayerError(null)
     onResult(null, false)
-    onStatus({ kind: 'idle' })
     setVideo({ id, start: parseStartSeconds(input) })
+    setBusy(true)
+    onStatus({ kind: 'busy', stage: 'Contacting server', frac: 0 })
+    try {
+      const { result, title } = await analyzeYouTube(id, (stage, frac) => !ac.signal.aborted && onStatus({ kind: 'busy', stage, frac }), ac.signal)
+      if (ac.signal.aborted) return
+      onTitle(title)
+      onResult(result, false)
+      onStatus({ kind: 'idle' })
+    } catch (err) {
+      if (ac.signal.aborted) return
+      onStatus({ kind: 'idle' })
+      setError(err instanceof Error ? err.message : 'Analysis failed.')
+    } finally {
+      if (jobRef.current === ac) {
+        jobRef.current = null
+        setBusy(false)
+      }
+    }
   }
 
-  const start = async () => {
-    const player = playerRef.current
-    if (!player) return
-    setError(null)
-    onResult(null, false)
-    analyzer.liveReset()
-    const cap = capRef.current
-    cap.samples = 0
-    cap.lastAnalyzeAt = 0
-    cap.map = new TimeMap()
-    setCaptured(0)
-    try {
-      const session = await startTabCapture(
-        (pcm) => {
-          const c = capRef.current
-          const p = playerRef.current
-          if (!c.active || !p) return
-          if (p.getPlayerState() !== PlayerState.PLAYING) return // only analyse what is actually playing
-          const n = pcm.length
-          analyzer.liveChunk(pcm) // transferred
-          c.samples += n
-          const capEnd = c.samples / c.sr
-          const rate = p.getPlaybackRate() || 1
-          c.map.add(capEnd, p.getCurrentTime() - CAPTURE_LATENCY * rate, rate)
-          setCaptured(capEnd)
-          if (capEnd >= MAX_SECONDS) {
-            finishRef.current()
-            return
-          }
-          if (capEnd >= 6 && capEnd - c.lastAnalyzeAt >= LIVE_UPDATE_EVERY && !analyzer.busy) {
-            c.lastAnalyzeAt = capEnd
-            analyzer
-              .liveAnalyze(false)
-              .then(({ result }) => {
-                if (capRef.current === c && c.active) onResult(mapResult(result, c.map), true)
-              })
-              .catch(() => {
-                /* a newer analysis will follow */
-              })
-          }
-        },
-        () => finishRef.current(),
-      )
-      sessionRef.current = session
-      cap.sr = session.sampleRate
-      analyzer.liveStart(session.sampleRate)
-      cap.active = true
-      setListening(true)
-      onStatus({ kind: 'idle' })
-      if (player.getPlayerState() !== PlayerState.PLAYING) player.playVideo()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not start listening.')
-    }
+  const cancel = () => {
+    jobRef.current?.abort()
+    jobRef.current = null
+    setBusy(false)
+    onStatus({ kind: 'idle' })
   }
 
   return (
@@ -223,14 +130,22 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
           placeholder="https://www.youtube.com/watch?v=…"
           value={input}
           onChange={(e) => setInput(e.target.value)}
+          disabled={busy}
         />
-        <button type="submit" className="btn primary" disabled={!input.trim()}>
-          Load video
-        </button>
+        {busy ? (
+          <button type="button" className="btn" onClick={cancel}>
+            Cancel
+          </button>
+        ) : (
+          <button type="submit" className="btn primary" disabled={!input.trim() || server === 'missing'}>
+            Analyse
+          </button>
+        )}
       </form>
-      {!supported && (
+      {server === 'missing' && (
         <p className="note warn">
-          Live listening needs desktop Chrome or Edge (tab-audio capture). In this browser, upload an audio file instead.
+          YouTube analysis needs the Keysong server, which isn’t running here (static hosting). Upload an MP3 instead, or
+          run the server: see the README.
         </p>
       )}
       {error && (
@@ -238,36 +153,15 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
           {error}
         </p>
       )}
-      {video && (
-        <>
-          <div className="player-frame">
-            <div ref={hostRef} className="player-host" />
-          </div>
-          <div className="listen-bar">
-            {!listening ? (
-              <button type="button" className="btn primary" onClick={start} disabled={!ready || !supported}>
-                <span className="dot" aria-hidden="true" /> Start listening
-              </button>
-            ) : (
-              <button type="button" className="btn danger" onClick={finish}>
-                ■ Stop &amp; finalise
-              </button>
-            )}
-            <div className="listen-info" aria-live="polite">
-              {listening ? (
-                <>
-                  <span className="rec" aria-hidden="true" /> Listening… {formatTime(captured)} analysed
-                  <span className="muted"> · results refresh every {LIVE_UPDATE_EVERY} s</span>
-                </>
-              ) : (
-                <span className="muted">
-                  Click <b>Start listening</b>, pick <b>this tab</b> and keep <b>“Share tab audio”</b> on. The video plays and
-                  is analysed in real time; play it to the end, or stop whenever you like.
-                </span>
-              )}
-            </div>
-          </div>
-        </>
+      {playerError && (
+        <p className="note warn">
+          {playerError} The chord analysis still works, but without synced playback.
+        </p>
+      )}
+      {video && !playerError && (
+        <div className="player-frame">
+          <div ref={hostRef} className="player-host" />
+        </div>
       )}
     </div>
   )

@@ -28,6 +28,10 @@ export default defineConfig({
     sourcemap: false,
     modulePreload: { polyfill: false },
   },
+  server: {
+    // `npm run server` in another terminal provides /api during development
+    proxy: { '/api': 'http://127.0.0.1:8787' },
+  },
   worker: {
     format: 'es',
   },

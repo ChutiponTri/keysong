@@ -5,12 +5,10 @@
  * trusted blindly.
  */
 import { ANALYSIS_SR, MAX_SECONDS, analyzeAudio } from '../dsp/analyze.ts'
-import { StreamingResampler, resampleBuffer } from '../dsp/resample.ts'
+import { resampleBuffer } from '../dsp/resample.ts'
 import type { WorkerRequest, WorkerResponse } from '../lib/protocol.ts'
 
 declare const self: DedicatedWorkerGlobalScope
-
-let live: { resampler: StreamingResampler; rawSamples: number; sampleRate: number } | null = null
 
 const post = (msg: WorkerResponse) => self.postMessage(msg)
 
@@ -43,28 +41,6 @@ self.onmessage = (e: MessageEvent<WorkerRequest>) => {
         run(id, x)
         break
       }
-      case 'live-start': {
-        if (!validRate(msg.sampleRate)) throw new Error('Invalid sample rate.')
-        live = { resampler: new StreamingResampler(msg.sampleRate, ANALYSIS_SR), rawSamples: 0, sampleRate: msg.sampleRate }
-        break
-      }
-      case 'live-chunk': {
-        if (!live || !(msg.samples instanceof Float32Array)) return
-        if (live.rawSamples + msg.samples.length > MAX_SECONDS * live.sampleRate) return // hard cap
-        live.rawSamples += msg.samples.length
-        live.resampler.push(sanitise(msg.samples))
-        break
-      }
-      case 'live-analyze': {
-        if (!live) throw new Error('No capture in progress.')
-        if (msg.final) live.resampler.flush()
-        run(id, live.resampler.view())
-        if (msg.final) live = null
-        break
-      }
-      case 'live-reset':
-        live = null
-        break
     }
   } catch (err) {
     post({ type: 'error', id, message: err instanceof Error ? err.message : 'Analysis failed.' })
