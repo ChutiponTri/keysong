@@ -24,7 +24,11 @@ export interface Decoded {
 export async function decodeFile(file: File): Promise<Decoded> {
   const problem = checkFile(file)
   if (problem) throw new Error(problem)
-  const bytes = await file.arrayBuffer()
+  return decodeBytes(await file.arrayBuffer(), 'This file could not be decoded. Try MP3, WAV, M4A or OGG.')
+}
+
+/** Decode encoded audio (any format the browser supports) to mono PCM at the analysis rate. */
+export async function decodeBytes(bytes: ArrayBuffer, failMessage = 'This audio could not be decoded.'): Promise<Decoded> {
   let ctx: OfflineAudioContext
   try {
     // decode + resample in one step with the browser's high-quality resampler
@@ -35,8 +39,8 @@ export async function decodeFile(file: File): Promise<Decoded> {
   let buf: AudioBuffer
   try {
     buf = await ctx.decodeAudioData(bytes)
-  } catch {
-    throw new Error('This file could not be decoded. Try MP3, WAV, M4A or OGG.')
+  } catch (e) {
+    throw new Error(failMessage, { cause: e })
   }
   if (buf.duration < MIN_SECONDS) throw new Error(`The audio is too short (minimum ${MIN_SECONDS} seconds).`)
   if (buf.duration > MAX_SECONDS) throw new Error('The audio is longer than 20 minutes.')

@@ -93,7 +93,7 @@ export default function App() {
             ))}
           </div>
           <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-            {tab === 'youtube' ? <YouTubeSource key="yt" {...sourceProps} /> : <FileSource key="file" analyzer={analyzer} {...sourceProps} />}
+            {tab === 'youtube' ? <YouTubeSource key="yt" analyzer={analyzer} {...sourceProps} /> : <FileSource key="file" analyzer={analyzer} {...sourceProps} />}
           </div>
 
           {status.kind === 'busy' && (
@@ -122,8 +122,8 @@ export default function App() {
                 <h2>How it works</h2>
                 <ol>
                   <li>
-                    <b>YouTube:</b> paste a link and press <i>Analyse</i>. The server fetches the audio and analyses the whole song
-                    in seconds, then you can play the video along with the chord sheet.
+                    <b>YouTube:</b> paste a link and press <i>Analyse</i>. The server fetches just the audio track (~2 MB), your
+                    browser analyses it in seconds, and you can play the video along with the chord sheet.
                   </li>
                   <li>
                     <b>MP3 / audio file:</b> drop it in. Decoding and analysis take a few seconds and happen on your device.
@@ -135,8 +135,8 @@ export default function App() {
                 <p className="muted">
                   Tuning estimation → harmonic note transcription (NNLS chroma) → beat tracking → beat-synchronous chord
                   recognition with an HMM → key detection from pitch profiles <i>and</i> chord function. It runs in a background
-                  worker for files (nothing is uploaded), or on the stateless Keysong server for YouTube links. There is no
-                  database.
+                  worker in your browser. Files are never uploaded; for YouTube links the server only fetches the audio. There is
+                  no database.
                 </p>
               </div>
             </section>

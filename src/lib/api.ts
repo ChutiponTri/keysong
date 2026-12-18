@@ -1,12 +1,11 @@
-/** Client for the optional Keysong server (same origin only). */
-import type { AnalysisResult } from '../dsp/analyze.ts'
+/** Client for the /api/youtube endpoint (Vercel Function or self-hosted server, same origin). */
 import { ID_RE } from './ytid.ts'
 
-const MAX_RESPONSE_BYTES = 20 * 1024 * 1024
+const MAX_AUDIO_BYTES = 40 * 1024 * 1024
 
 export async function serverAvailable(signal?: AbortSignal): Promise<boolean> {
   try {
-    const r = await fetch('api/health', { signal, cache: 'no-store', credentials: 'same-origin' })
+    const r = await fetch('api/youtube', { signal, cache: 'no-store', credentials: 'same-origin' })
     if (!r.ok || !(r.headers.get('content-type') ?? '').includes('application/json')) return false
     const j = (await r.json()) as { youtube?: unknown }
     return j.youtube === true
@@ -15,17 +14,14 @@ export async function serverAvailable(signal?: AbortSignal): Promise<boolean> {
   }
 }
 
-function looksLikeResult(r: unknown): r is AnalysisResult {
-  if (!r || typeof r !== 'object') return false
-  const o = r as Record<string, unknown>
-  return Array.isArray(o.chords) && Array.isArray(o.beats) && typeof o.duration === 'number' && !!o.key && typeof o.key === 'object'
+export interface YouTubeAudio {
+  bytes: ArrayBuffer
+  title: string
+  duration: number
 }
 
-export async function analyzeYouTube(
-  id: string,
-  onProgress: (stage: string, frac: number) => void,
-  signal: AbortSignal,
-): Promise<{ result: AnalysisResult; title: string }> {
+/** Fetch the (low-bitrate) audio track of a video through the server. */
+export async function fetchYouTubeAudio(id: string, onProgress: (frac: number) => void, signal: AbortSignal): Promise<YouTubeAudio> {
   if (!ID_RE.test(id)) throw new Error('Invalid video id.')
   let res: Response
   try {
@@ -41,7 +37,8 @@ export async function analyzeYouTube(
     if (signal.aborted) throw e
     throw new Error('Could not reach the Keysong server.', { cause: e })
   }
-  if (!res.ok || !res.body) {
+  const type = res.headers.get('content-type') ?? ''
+  if (!res.ok || type.includes('application/json') || !res.body) {
     let msg = `Server error (${res.status}).`
     try {
       const j = (await res.json()) as { error?: unknown }
@@ -51,39 +48,42 @@ export async function analyzeYouTube(
     }
     throw new Error(msg)
   }
-  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
-  let buf = ''
-  let total = 0
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    total += value.length
-    if (total > MAX_RESPONSE_BYTES) {
-      void reader.cancel()
-      throw new Error('Response too large.')
-    }
-    buf += value
-    let nl: number
-    while ((nl = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, nl).trim()
-      buf = buf.slice(nl + 1)
-      if (!line) continue
-      let ev: { type?: unknown; stage?: unknown; frac?: unknown; result?: unknown; title?: unknown; message?: unknown }
-      try {
-        ev = JSON.parse(line)
-      } catch {
-        continue
-      }
-      if (ev.type === 'progress' && typeof ev.stage === 'string' && typeof ev.frac === 'number') {
-        onProgress(ev.stage.slice(0, 100), Math.min(1, Math.max(0, ev.frac)))
-      } else if (ev.type === 'result' && looksLikeResult(ev.result)) {
-        void reader.cancel()
-        return { result: ev.result, title: typeof ev.title === 'string' ? ev.title.slice(0, 200) : 'YouTube video' }
-      } else if (ev.type === 'error') {
-        void reader.cancel()
-        throw new Error(typeof ev.message === 'string' ? ev.message.slice(0, 300) : 'Analysis failed.')
-      }
-    }
+  let title = 'YouTube video'
+  try {
+    title = decodeURIComponent(res.headers.get('x-title') ?? '').slice(0, 200) || title
+  } catch {
+    /* malformed header */
   }
-  throw new Error('The server closed the connection unexpectedly.')
+  const duration = Number(res.headers.get('x-duration')) || 0
+  const expected = Number(res.headers.get('x-audio-size')) || 0
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let received = 0
+  for (;;) {
+    let r: ReadableStreamReadResult<Uint8Array>
+    try {
+      r = await reader.read()
+    } catch (e) {
+      if (signal.aborted) throw e
+      throw new Error('The download was interrupted. Please try again.', { cause: e })
+    }
+    if (r.done) break
+    received += r.value.length
+    if (received > MAX_AUDIO_BYTES) {
+      void reader.cancel()
+      throw new Error('The audio is too large.')
+    }
+    chunks.push(r.value)
+    // without a size hint, assume ~70 kbit/s
+    const total = expected || duration * 9000
+    if (total > 0) onProgress(Math.min(0.99, received / total))
+  }
+  if (received === 0) throw new Error('The server returned no audio.')
+  const bytes = new Uint8Array(received)
+  let off = 0
+  for (const c of chunks) {
+    bytes.set(c, off)
+    off += c.length
+  }
+  return { bytes: bytes.buffer, title, duration }
 }

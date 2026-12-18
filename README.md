@@ -4,9 +4,12 @@ Detects the **key**, **chords** (with a bar-by-bar chord sheet), **tempo** and *
 **YouTube link** or an **MP3 / audio file**. No database, no accounts, no tracking.
 
 - **Audio files** are decoded and analysed entirely in the browser (Web Worker). They are never uploaded.
-- **YouTube links** are handled by a small stateless Node server (zero npm dependencies): **yt-dlp** streams the audio
-  track, **ffmpeg** decodes it straight to PCM (no files on disk), and the same analysis engine runs in a worker thread.
-  A typical 4-minute song is ready in **~10 s**; repeat requests are served from an in-memory cache in milliseconds.
+- **YouTube links**: a tiny serverless function (`api/youtube.ts`, zero npm dependencies) uses **yt-dlp** to stream just the
+  low-bitrate audio track (~2 MB) to the browser, which decodes and analyses it exactly like a file. A typical 4-minute song is
+  ready in **~10 s**. The same function runs on **Vercel** or inside the Docker/Node server.
+
+Why Vite and not Next.js: this is a client-side audio tool. Vercel runs a Vite site plus `api/` functions natively, so Next.js
+would add a framework (and make the strict CSP harder) with no benefit.
 
 ## Features
 
@@ -43,9 +46,14 @@ npm test            # synthetic accuracy/regression suite (Node ≥ 23.6 runs th
 npm run test:real   # real-recording key benchmark (needs yt-dlp + ffmpeg; audio cached in .cache/, git-ignored)
 ```
 
+Low-bitrate Opus (what the function streams) vs full-quality audio on 6 real songs: identical key and tempo, 96–97% chord
+agreement (differences at chord boundaries).
+
+
+
 ## Develop / run
 
-Requirements: Node ≥ 23.6; for YouTube also [yt-dlp](https://github.com/yt-dlp/yt-dlp) and ffmpeg on `PATH`.
+Requirements: Node ≥ 24; for YouTube locally also [yt-dlp](https://github.com/yt-dlp/yt-dlp) on `PATH` (or `YTDLP_PATH`).
 
 ```sh
 npm install
@@ -57,30 +65,40 @@ npm start        # production: build, then serve app + API on :8787
 
 ## Deploy
 
-**Full app (files + YouTube):** one stateless container, so any container host works (Google Cloud Run, Fly.io, Render,
-Railway, a VPS):
+### Vercel (recommended)
+
+Import the repo in Vercel (or run `npx vercel`). `vercel.json` already sets the Vite build, the security headers and the
+`api/youtube.ts` function (120 s max, 1 GB). There is nothing else to install: on a cold start the function downloads the official
+yt-dlp release binary to `/tmp` and verifies it against the release's SHA-256 checksums (pin with `YTDLP_VERSION` /
+`YTDLP_SHA256`). Warm instances reuse it.
+
+Recommended on Vercel: add a **Firewall rate-limit rule** for `POST /api/youtube` (the built-in limiter is per instance), and
+set `YTDLP_COOKIES_BASE64` if YouTube bot-checks Vercel's IPs (see below).
+
+### Docker / any Node host
 
 ```sh
-docker build -t keysong .            # ffmpeg + checksum-verified yt-dlp release
-docker run -p 8080:8080 keysong
+docker build -t keysong .            # Node + checksum-verified yt-dlp release (no ffmpeg needed)
+docker run -p 8080:8080 keysong      # app + API on :8080
 ```
 
-**Files only:** `npm run build` and host `dist/` on any static host (Netlify, Cloudflare Pages, Vercel, GitHub Pages, S3).
-The YouTube tab detects that the server is missing and points users to file upload.
+Without Docker: `npm start` (needs yt-dlp). Static hosting only (Netlify, GitHub Pages…): `npm run build` and upload `dist/`.
+File analysis works everywhere, and the YouTube tab detects the missing API and points users to file upload.
 
-### Server configuration (environment variables)
+### Environment variables
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PORT` / `HOST` | `8787` / `0.0.0.0` | listen address |
-| `YTDLP_PATH`, `FFMPEG_PATH` | `yt-dlp`, `ffmpeg` | tool locations |
-| `YTDLP_COOKIES` | none | Netscape cookies file. Helps when YouTube bot-checks the server IP |
+| `YTDLP_PATH` | (auto) | yt-dlp binary. Unset on Vercel → auto-download; elsewhere → `yt-dlp` on `PATH` |
+| `YTDLP_AUTO_DOWNLOAD` | `0` | `1` = use the Vercel-style download-to-/tmp anywhere (Linux) |
+| `YTDLP_VERSION` / `YTDLP_SHA256` | `latest` / from release | pin the downloaded release / its checksum |
+| `YTDLP_COOKIES` / `YTDLP_COOKIES_BASE64` | none | Netscape cookies file path / its base64 content (for Vercel env vars). Helps with bot checks |
 | `YTDLP_PROXY` | none | outbound proxy for yt-dlp |
-| `TRUST_PROXY` | `0` | set `1` behind a load balancer (Cloud Run, Fly…) so rate limits use `X-Forwarded-For` |
-| `MAX_CONCURRENT` | `2` | simultaneous YouTube jobs (each ≈ 1 CPU-second of analysis + download) |
-| `RATE_LIMIT_MAX` | `15` | uncached YouTube requests per IP per 10 minutes |
-| `JOB_TIMEOUT_MS` | `240000` | hard limit per job |
-| `CACHE_SIZE` | `300` | results kept in memory (LRU, 12 h TTL) |
+| `RATE_LIMIT_MAX` | `15` | YouTube requests per IP per 10 minutes (per instance) |
+| `MAX_CONCURRENT` | `4` | simultaneous downloads per instance |
+| `JOB_TIMEOUT_MS` | `120000` | hard limit per request |
+| `TRUST_PROXY` | `0` (`1` on Vercel) | use `X-Forwarded-For` for rate limiting; set `1` behind a load balancer |
+| `PORT` / `HOST` | `8787` / `0.0.0.0` | self-hosted server only |
 
 **Operational notes:** YouTube changes often, so keep yt-dlp current (rebuild the image). Datacenter IPs sometimes get
 a "confirm you're not a bot" challenge: the app shows a clear message, and `YTDLP_COOKIES` or `YTDLP_PROXY` usually fixes it.
@@ -100,8 +118,9 @@ Downloading from YouTube is against YouTube's Terms of Service, so run this for 
 - The worker validates every message (types, sample-rate range, length caps, NaN/Inf scrubbing). File size (250 MB) and
   duration (20 min) are capped.
 - **Server:** the API accepts only a JSON `{ "id": "<11-char id>" }` (regex-validated; the YouTube URL is built server-side).
-  yt-dlp/ffmpeg are spawned with an argument array (no shell) and `--no-config`, so options can't be injected. There are hard
-  caps on duration (20 min, also enforced in yt-dlp's `--match-filters`), download size, decoded PCM size, job time and
+  yt-dlp is spawned with an argument array (no shell), `--no-config` and a minimal environment (no secrets passed), so options
+  can't be injected. The auto-downloaded binary is SHA-256 verified. There are hard
+  caps on duration (20 min, also enforced in yt-dlp's `--match-filters`), download size (40 MB), job time and
   concurrency, plus per-IP rate limiting, a 1 KB body limit, same-origin `Origin` enforcement, and `Content-Type` checks.
   Clients that disconnect cancel the job (processes are killed). Raw tool errors are logged server-side and mapped to fixed
   user messages. Static file serving guards against path traversal and dotfiles, and every response carries the security headers.

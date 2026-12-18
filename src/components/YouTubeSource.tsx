@@ -1,17 +1,23 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { AnalysisResult } from '../dsp/analyze.ts'
-import { analyzeYouTube, serverAvailable } from '../lib/api.ts'
+import type { AnalyzerClient } from '../lib/analyzer.ts'
+import { fetchYouTubeAudio, serverAvailable } from '../lib/api.ts'
+import { decodeBytes } from '../lib/decode.ts'
 import { YT_ERRORS, loadYouTubeApi, parseStartSeconds, parseYouTubeId, type YTPlayer } from '../lib/youtube.ts'
 import type { Playback, Status } from '../types.ts'
 
 interface Props {
+  analyzer: AnalyzerClient
   onResult: (r: AnalysisResult | null, live: boolean) => void
   onStatus: (s: Status) => void
   onPlayback: (p: Playback | null) => void
   onTitle: (t: string) => void
 }
 
-export function YouTubeSource({ onResult, onStatus, onPlayback, onTitle }: Props) {
+// results already computed this session (video id → analysis), newest last
+const sessionCache = new Map<string, { result: AnalysisResult; title: string }>()
+
+export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitle }: Props) {
   const [input, setInput] = useState('')
   const [video, setVideo] = useState<{ id: string; start: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -87,12 +93,29 @@ export function YouTubeSource({ onResult, onStatus, onPlayback, onTitle }: Props
     setPlayerError(null)
     onResult(null, false)
     setVideo({ id, start: parseStartSeconds(input) })
+    const cached = sessionCache.get(id)
+    if (cached) {
+      onTitle(cached.title)
+      onResult(cached.result, false)
+      return
+    }
     setBusy(true)
-    onStatus({ kind: 'busy', stage: 'Contacting server', frac: 0 })
+    onStatus({ kind: 'busy', stage: 'Fetching audio from YouTube', frac: 0 })
+    const live = () => !ac.signal.aborted
     try {
-      const { result, title } = await analyzeYouTube(id, (stage, frac) => !ac.signal.aborted && onStatus({ kind: 'busy', stage, frac }), ac.signal)
-      if (ac.signal.aborted) return
-      onTitle(title)
+      const audio = await fetchYouTubeAudio(id, (f) => live() && onStatus({ kind: 'busy', stage: 'Downloading audio', frac: 0.05 + 0.45 * f }), ac.signal)
+      if (!live()) return
+      onStatus({ kind: 'busy', stage: 'Decoding audio', frac: 0.5 })
+      const decoded = await decodeBytes(
+        audio.bytes,
+        'Your browser could not decode this audio (WebM/Opus). Try Chrome, Edge or Firefox, or upload the file instead.',
+      )
+      if (!live()) return
+      const { result } = await analyzer.analyze(decoded.samples, decoded.sampleRate, (stage, frac) => live() && onStatus({ kind: 'busy', stage, frac: 0.55 + 0.45 * frac }))
+      if (!live()) return
+      sessionCache.set(id, { result, title: audio.title })
+      if (sessionCache.size > 20) sessionCache.delete(sessionCache.keys().next().value!)
+      onTitle(audio.title)
       onResult(result, false)
       onStatus({ kind: 'idle' })
     } catch (err) {

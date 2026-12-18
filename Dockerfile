@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Keysong: static app + YouTube analysis API in one stateless container.
+# Keysong: static app + /api/youtube (yt-dlp audio fetch) in one stateless container.
 
 FROM node:24-slim AS build
 WORKDIR /app
@@ -15,7 +15,7 @@ ARG TARGETARCH
 ARG YTDLP_VERSION=latest
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ffmpeg ca-certificates curl; \
+    apt-get install -y --no-install-recommends ca-certificates curl; \
     case "${TARGETARCH:-amd64}" in \
       amd64) f=yt-dlp_linux ;; \
       arm64) f=yt-dlp_linux_aarch64 ;; \
@@ -34,12 +34,11 @@ RUN set -eux; \
 WORKDIR /app
 COPY --from=build /app/dist ./dist
 COPY server ./server
-COPY src/dsp ./src/dsp
-COPY src/lib/ytid.ts ./src/lib/ytid.ts
+COPY api ./api
 COPY security.config.ts package.json ./
 
-ENV NODE_ENV=production PORT=8080 HOST=0.0.0.0
+ENV NODE_ENV=production PORT=8080 HOST=0.0.0.0 YTDLP_PATH=/usr/local/bin/yt-dlp
 USER node
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/api/youtube').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
 CMD ["node", "server/index.ts"]
