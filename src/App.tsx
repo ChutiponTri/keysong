@@ -1,122 +1,152 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
+import { useCallback, useRef, useState } from 'react'
 import './App.css'
+import { FileSource } from './components/FileSource.tsx'
+import { Results } from './components/Results.tsx'
+import { YouTubeSource } from './components/YouTubeSource.tsx'
+import type { AnalysisResult } from './dsp/analyze.ts'
+import { AnalyzerClient } from './lib/analyzer.ts'
+import type { ViewOptions } from './lib/sheet.ts'
+import type { Playback, Status } from './types.ts'
 
-function App() {
-  const [count, setCount] = useState(0)
+type Tab = 'youtube' | 'file'
+
+// One analysis worker for the lifetime of the page.
+let sharedAnalyzer: AnalyzerClient | null = null
+const getAnalyzer = () => (sharedAnalyzer ??= new AnalyzerClient())
+
+export default function App() {
+  const [analyzer] = useState(getAnalyzer)
+  const [tab, setTab] = useState<Tab>('youtube')
+  const [result, setResult] = useState<AnalysisResult | null>(null)
+  const [live, setLive] = useState(false)
+  const [status, setStatus] = useState<Status>({ kind: 'idle' })
+  const [playback, setPlayback] = useState<Playback | null>(null)
+  const [title, setTitle] = useState('')
+  const [options, setOptions] = useState<ViewOptions>({ transpose: 0, simplify: false, spelling: 'auto' })
+  const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({ youtube: null, file: null })
+
+  const onResult = useCallback((r: AnalysisResult | null, isLive: boolean) => {
+    setResult(r)
+    setLive(isLive)
+    if (!r) setOptions((o) => ({ ...o, transpose: 0 }))
+  }, [])
+
+  const switchTab = (t: Tab) => {
+    if (t === tab) return
+    setTab(t)
+    setResult(null)
+    setLive(false)
+    setStatus({ kind: 'idle' })
+    setTitle('')
+  }
+
+  const onTabKey = (e: React.KeyboardEvent) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+    const next: Tab = tab === 'youtube' ? 'file' : 'youtube'
+    switchTab(next)
+    tabRefs.current[next]?.focus()
+  }
+
+  const sourceProps = {
+    analyzer,
+    onResult,
+    onStatus: setStatus,
+    onPlayback: setPlayback,
+    onTitle: setTitle,
+  }
 
   return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
+    <div className="app">
+      <header className="header">
+        <div className="brand">
+          <span className="logo" aria-hidden="true">
+            ♯
+          </span>
+          <div>
+            <h1>Keysong</h1>
+            <p className="tagline">Key &amp; chord detection from YouTube or MP3, entirely in your browser</p>
+          </div>
         </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
+        <span className="badge" title="No uploads, no server, no database, no tracking">
+          🔒 100% local
+        </span>
+      </header>
 
-      <div className="ticks"></div>
+      <main>
+        <div className="panel">
+          <div className="tabs" role="tablist" aria-label="Audio source" onKeyDown={onTabKey}>
+            {(['youtube', 'file'] as const).map((t) => (
+              <button
+                key={t}
+                ref={(el) => {
+                  tabRefs.current[t] = el
+                }}
+                role="tab"
+                id={`tab-${t}`}
+                aria-selected={tab === t}
+                aria-controls={`panel-${t}`}
+                tabIndex={tab === t ? 0 : -1}
+                className={`tab${tab === t ? ' active' : ''}`}
+                onClick={() => switchTab(t)}
+              >
+                {t === 'youtube' ? '▶ YouTube link' : '♪ Audio file (MP3)'}
+              </button>
+            ))}
+          </div>
+          <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
+            {tab === 'youtube' ? <YouTubeSource key="yt" {...sourceProps} /> : <FileSource key="file" {...sourceProps} />}
+          </div>
 
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
+          {status.kind === 'busy' && (
+            <div className="progress" role="status" aria-live="polite">
+              <div className="progress-label">
+                {status.stage}… <span className="muted">{Math.round(status.frac * 100)}%</span>
+              </div>
+              <div className="meter">
+                <div className="meter-fill" style={{ width: `${Math.round(status.frac * 100)}%` }} />
+              </div>
+            </div>
+          )}
+          {status.kind === 'error' && (
+            <p className="note error" role="alert">
+              {status.message}
+            </p>
+          )}
         </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
 
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
+        {result ? (
+          <Results result={result} live={live} title={title} playback={playback} options={options} onOptions={setOptions} />
+        ) : (
+          status.kind !== 'busy' && (
+            <section className="howto">
+              <div>
+                <h2>How it works</h2>
+                <ol>
+                  <li>
+                    <b>YouTube:</b> paste a link and press <i>Start listening</i>. The browser asks to share this tab’s audio, and
+                    the song is analysed as it plays.
+                  </li>
+                  <li>
+                    <b>MP3 / audio file:</b> drop it in. Decoding and analysis take a few seconds and happen on your device.
+                  </li>
+                </ol>
+              </div>
+              <div>
+                <h2>Under the hood</h2>
+                <p className="muted">
+                  Tuning estimation → harmonic note transcription (NNLS chroma) → beat tracking → beat-synchronous chord
+                  recognition with an HMM → key detection from pitch profiles <i>and</i> chord function. It runs in a background
+                  worker with no server and no database, and nothing you load is uploaded.
+                </p>
+              </div>
+            </section>
+          )
+        )}
+      </main>
+
+      <footer className="footer muted small">
+        Automatic transcription can make mistakes, so trust your ears. Keysong is not affiliated with YouTube.
+      </footer>
+    </div>
   )
 }
-
-export default App

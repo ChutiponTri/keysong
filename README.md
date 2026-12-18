@@ -1,75 +1,71 @@
-# React + TypeScript + Vite
+# Keysong: key & chord detector
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Detects the **key**, **chords** (with a bar-by-bar chord sheet), **tempo** and **tuning** of a song from a
+**YouTube link** or an **MP3 / audio file**. It's a static site: no server, no database, no uploads. All analysis runs in a
+Web Worker in your browser.
 
-Currently, two official plugins are available:
+## Features
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **Audio files** (MP3, WAV, M4A, OGG, FLAC, … up to 20 min): decoded locally and analysed in about 1 s per 4 minutes of audio.
+- **YouTube links**: the video is embedded (privacy-enhanced `youtube-nocookie.com`) and the tab's own audio is analysed
+  live while it plays, via the browser's *Share this tab* prompt. Results refresh every 8 s and are synced to the video,
+  even if you pause, seek or change speed. Requires desktop **Chrome or Edge**.
+- Key with confidence, alternatives, relative key and **modulation detection**
+- Chord vocabulary: maj, m, 7, maj7, m7, dim, m7♭5, aug, sus2, sus4, plus slash chords (inversions) and N.C.
+- Roman-numeral analysis, transpose ±11, simplified chords, ♯/♭ spelling, click-to-seek chord sheet
+- Export as `.txt` chord sheet or `.json`
 
-## React Compiler
+## How the analysis works (`src/dsp/`)
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+1. **Tuning**: magnitude-weighted circular mean of interpolated spectral-peak deviations from 12-TET (accurate to ~1 cent).
+2. **Log-frequency spectrum**: 3 bins/semitone over 84 semitones, aligned to the estimated tuning, then spectrally whitened.
+3. **Note transcription**: NNLS against a dictionary of harmonic note profiles (in the spirit of NNLS-Chroma), giving
+   separate **bass** and **treble** chroma.
+4. **Beats**: spectral-flux onset envelope → prior-weighted autocorrelation tempo → dynamic-programming beat tracker.
+5. **Chords**: half-beat-synchronous chroma scored against chord templates plus a bass term, decoded with a
+   duration-weighted **Viterbi HMM** (tempo-invariant smoothing), then re-decoded with an in-key prior.
+6. **Key**: pitch profiles (Krumhansl–Kessler + Temperley) **combined with chord function**
+   (tonic/dominant/subdominant weighting, opening and closing chords), which fixes most relative major/minor errors. A sticky
+   Viterbi over 24 keys finds modulations.
 
-## Expanding the ESLint configuration
+Regression suite on synthetic multi-instrument songs (piano + bass + loud melody + drums, detuned −25…+30 cents, 60–140 BPM):
+**98.4 % triad accuracy, 97.5 % exact-chord accuracy, correct key, tuning within 1 cent, and modulation detection in every case.**
+(Real recordings are harder than synthetic ones, so expect lower numbers on dense mixes.)
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```sh
+npm test        # DSP accuracy/regression tests (Node ≥ 23.6 runs the TypeScript directly)
 ```
 
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
+## Develop / build / deploy
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```sh
+npm install
+npm run dev      # http://localhost:5173
+npm run build    # → dist/ (static files, deploy anywhere)
+npm run preview
 ```
+
+`dist/` is plain static files with relative paths: Netlify, Cloudflare Pages, Vercel, GitHub Pages, S3, or any web server.
+
+## Security
+
+- **No backend, no DB, no cookies, no analytics, no outbound requests.** Audio never leaves the device.
+- Strict **Content-Security-Policy** (single source: `security.config.ts`):
+  - production builds get it as a `<meta>` tag;
+  - `public/_headers` (Netlify/Cloudflare) and `vercel.json` add it as a header, plus `frame-ancestors 'none'`,
+    `X-Frame-Options`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`, COOP/CORP and HSTS
+    (regenerated by `npm run headers`, which also runs on build).
+  - The only third-party origins: YouTube's player API script, the embed frame, and thumbnails.
+- YouTube input is parsed with `URL` plus a host allowlist, and only an 11-character video id is ever used.
+  `javascript:`/other schemes, credentials, ports and foreign hosts are rejected.
+- The worker validates every message (types, sample-rate range, length caps, NaN/Inf scrubbing). File size (250 MB) and
+  duration (20 min) are capped.
+- No `innerHTML` / `eval`; everything is rendered as text by React. Download filenames are sanitised.
+- Runtime dependencies: `react`, `react-dom` only.
+
+## Limitations
+
+- YouTube mode analyses in real time (a 4-minute song takes 4 minutes, or less if you raise the playback speed). It needs
+  tab-audio capture, which is only available in desktop Chrome/Edge. Use the file mode elsewhere.
+- Downloading audio from YouTube is deliberately not done: it would need a server and breaks YouTube's terms.
+- Time signature detection covers 4/4 and 3/4.
