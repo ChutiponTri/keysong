@@ -4,12 +4,17 @@
  *
  *   GET  /api/youtube                  → {"ok":true,"youtube":boolean}   (health)
  *   POST /api/youtube {"id":"<11 chars>"}
- *        → 200 audio stream (low-bitrate Opus/WebM, ~2 MB per song) with headers
+ *        → 200 audio stream (AAC/M4A ~128 kbit/s, ~4 MB per song; Opus/WebM as fallback) with headers
  *          X-Title (URI-encoded), X-Duration (s), X-Audio-Size (bytes, if known)
  *        → 4xx/5xx {"error":"…"}
  *
- * The browser decodes the audio and runs the analysis itself, so this function
- * only needs yt-dlp: no ffmpeg, little CPU, a few seconds per request.
+ * The browser decodes the audio, runs the analysis and (on request) encodes the
+ * MP3 download itself, so this function only needs yt-dlp: no ffmpeg, little CPU.
+ *
+ * Bot checks: YouTube challenges many datacenter IPs ("Sign in to confirm you're
+ * not a bot"). Converter sites get around this with pools of proxies; here
+ * YTDLP_PROXY takes a comma-separated list and a blocked attempt is retried
+ * through the next proxy (up to 3 attempts). YTDLP_COOKIES also helps.
  *
  * yt-dlp resolution: YTDLP_PATH if set; on Vercel (or YTDLP_AUTO_DOWNLOAD=1)
  * the official release binary is downloaded to /tmp on cold start and verified
@@ -46,6 +51,27 @@ const cfg = {
   rateLimitWindowMs: 10 * 60_000,
   jobTimeoutMs: int(env.JOB_TIMEOUT_MS, 120_000, 10_000, 800_000),
   trustProxy: env.TRUST_PROXY === '1' || !!env.VERCEL,
+  proxies: (env.YTDLP_PROXY ?? '')
+    .split(',')
+    .map((p) => p.trim())
+    .filter((p) => /^(https?|socks5h?|socks4a?):\/\/\S+$/i.test(p)),
+  directFirst: env.YTDLP_DIRECT_FIRST === '1',
+}
+
+let proxyCursor = 0
+/** Network routes to try, in order: proxies rotate between requests so load spreads over the pool. */
+function routes(): (string | undefined)[] {
+  const n = cfg.proxies.length
+  if (!n) return [undefined]
+  const start = proxyCursor++ % n
+  const rotated = [...cfg.proxies.slice(start), ...cfg.proxies.slice(0, start)].slice(0, cfg.directFirst ? 2 : 3)
+  return cfg.directFirst ? [undefined, ...rotated] : rotated
+}
+
+/** Failures another IP may not have: bot checks, HTTP 403/429, network errors. */
+function retryable(stderr: string): boolean {
+  const s = stderr.toLowerCase()
+  return /not a bot|sign in to confirm|http error 403|http error 429|too many requests|timed out|connection (reset|refused)|unable to download|proxy/.test(s)
 }
 
 class HttpError extends Error {
@@ -234,7 +260,8 @@ function kill(p: ChildProcess) {
   if (p.exitCode === null && !p.killed) p.kill('SIGKILL')
 }
 
-async function streamAudio(id: string, res: ServerResponse): Promise<void> {
+/** Resolves 'retry' (without responding) if the attempt failed in a way another route might not. */
+async function streamAudio(id: string, res: ServerResponse, proxy: string | undefined, canRetry: boolean): Promise<'done' | 'retry'> {
   const [bin, cookies] = await Promise.all([resolveYtdlp(), resolveCookies()])
   const args = [
     '--no-config', '--no-playlist', '--no-warnings', '--no-progress', '--no-cache-dir', '--no-part',
@@ -243,12 +270,12 @@ async function streamAudio(id: string, res: ServerResponse): Promise<void> {
     '--match-filters', `duration<=${MAX_SECONDS} & duration>=${MIN_SECONDS} & !is_live`,
     '--max-filesize', String(cfg.maxBytes),
     '--print', `before_dl:${INFO_TAG}%(.{title,duration,filesize,filesize_approx,ext})j`,
-    // low-bitrate Opus is plenty for analysis (identical keys/tempo in tests) and ~4× smaller
-    '-f', 'ba[acodec=opus][abr<=80]/ba[abr<=96]/ba',
+    // AAC/M4A: decodes in every browser (incl. Safari on iPhone/iPad) and is good enough for an MP3 download
+    '-f', '140/ba[ext=m4a][abr<=160]/251/ba[abr<=160]/ba',
     '-o', '-',
   ]
   if (cookies) args.push('--cookies', cookies)
-  if (env.YTDLP_PROXY) args.push('--proxy', env.YTDLP_PROXY)
+  if (proxy) args.push('--proxy', proxy)
   args.push(`https://www.youtube.com/watch?v=${id}`)
 
   const yt = spawn(bin, args, {
@@ -340,15 +367,15 @@ async function streamAudio(id: string, res: ServerResponse): Promise<void> {
     }
   })
 
-  await new Promise<void>((resolve) => {
+  return new Promise<'done' | 'retry'>((resolve) => {
     yt.on('error', (e: NodeJS.ErrnoException) => {
       console.error(`[yt] spawn failed: ${e.code ?? e.message}`)
       finish()
       sendJson(res, 500, { error: 'YouTube support is not configured on this server.' })
-      resolve()
+      resolve('done')
     })
     yt.on('close', (code) => {
-      if (finished) return resolve()
+      if (finished) return resolve('done')
       finish()
       if (code === 0 && sent > 0) {
         if (!res.headersSent) {
@@ -361,11 +388,12 @@ async function streamAudio(id: string, res: ServerResponse): Promise<void> {
         // skipped by --match-filters
         sendJson(res, 400, { error: 'Only videos between 3 seconds and 20 minutes can be analysed (no live streams).' })
       } else {
-        console.warn(`[yt] ${id} exit ${code}: ${stderr.trim().split('\n').pop()?.slice(0, 300)}`)
+        console.warn(`[yt] ${id} exit ${code}${proxy ? ' (via proxy)' : ''}: ${stderr.trim().split('\n').pop()?.slice(0, 300)}`)
+        if (canRetry && !res.headersSent && sent === 0 && retryable(stderr)) return resolve('retry')
         const err = mapYtdlpError(stderr)
         sendJson(res, err.status, { error: err.message }) // destroys the socket if streaming already started
       }
-      resolve()
+      resolve('done')
     })
   })
 }
@@ -390,7 +418,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return sendJson(res, 429, { error: 'Too many requests. Please wait a few minutes.' })
     }
     if (running >= cfg.maxConcurrent) return sendJson(res, 429, { error: 'The server is busy. Try again in a moment.' })
-    await streamAudio(id, res)
+    const tries = routes()
+    for (let i = 0; i < tries.length; i++) {
+      if (res.destroyed) return
+      if ((await streamAudio(id, res, tries[i], i + 1 < tries.length)) === 'done') return
+    }
   } catch (e) {
     if (e instanceof HttpError) return sendJson(res, e.status, { error: e.message })
     console.error('[yt] unexpected error', e)

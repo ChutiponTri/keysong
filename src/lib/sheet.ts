@@ -147,7 +147,7 @@ export function download(filename: string, text: string, mime: string) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = filename.replace(/[^\w\-. ()[\]]+/g, '_').slice(0, 120) || 'keysong'
+  a.download = filename.replace(/[^\p{L}\p{M}\p{N}\-. ()[\]]+/gu, '_').slice(0, 120) || 'keysong'
   a.rel = 'noopener'
   document.body.appendChild(a)
   a.click()

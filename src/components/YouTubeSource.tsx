@@ -3,6 +3,8 @@ import type { AnalysisResult } from '../dsp/analyze.ts'
 import type { AnalyzerClient } from '../lib/analyzer.ts'
 import { fetchYouTubeAudio, serverAvailable } from '../lib/api.ts'
 import { decodeBytes } from '../lib/decode.ts'
+import { encodeMp3, saveBlob } from '../lib/mp3.ts'
+import { formatTime } from '../lib/sheet.ts'
 import { YT_ERRORS, loadYouTubeApi, parseStartSeconds, parseYouTubeId, type YTPlayer } from '../lib/youtube.ts'
 import type { Playback, Status } from '../types.ts'
 
@@ -12,17 +14,28 @@ interface Props {
   onStatus: (s: Status) => void
   onPlayback: (p: Playback | null) => void
   onTitle: (t: string) => void
+  onAudio: (a: Blob | null) => void
+  onUseFile: () => void
 }
 
-// results already computed this session (video id → analysis), newest last
-const sessionCache = new Map<string, { result: AnalysisResult; title: string }>()
+interface Fetched {
+  id: string
+  blob: Blob
+  title: string
+  duration: number
+}
 
-export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitle }: Props) {
+// results already computed this session (video id → analysis + audio), newest last
+const sessionCache = new Map<string, { result: AnalysisResult; audio: Fetched }>()
+
+export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitle, onAudio, onUseFile }: Props) {
   const [input, setInput] = useState('')
   const [video, setVideo] = useState<{ id: string; start: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [playerError, setPlayerError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [blocked, setBlocked] = useState(false)
+  const [fetched, setFetched] = useState<Fetched | null>(null)
   const [server, setServer] = useState<'checking' | 'ok' | 'missing'>('checking')
   const hostRef = useRef<HTMLDivElement>(null)
   const jobRef = useRef<AbortController | null>(null)
@@ -90,12 +103,17 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
     const ac = new AbortController()
     jobRef.current = ac
     setError(null)
+    setBlocked(false)
     setPlayerError(null)
+    setFetched(null)
+    onAudio(null)
     onResult(null, false)
     setVideo({ id, start: parseStartSeconds(input) })
     const cached = sessionCache.get(id)
     if (cached) {
-      onTitle(cached.title)
+      setFetched(cached.audio)
+      onAudio(cached.audio.blob)
+      onTitle(cached.audio.title)
       onResult(cached.result, false)
       return
     }
@@ -105,6 +123,11 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
     try {
       const audio = await fetchYouTubeAudio(id, (f) => live() && onStatus({ kind: 'busy', stage: 'Downloading audio', frac: 0.05 + 0.45 * f }), ac.signal)
       if (!live()) return
+      // keep a copy: decoding detaches the buffer
+      const got: Fetched = { id, blob: new Blob([audio.bytes], { type: audio.mime }), title: audio.title, duration: audio.duration }
+      setFetched(got)
+      onAudio(got.blob)
+      onTitle(audio.title)
       onStatus({ kind: 'busy', stage: 'Decoding audio', frac: 0.5 })
       const decoded = await decodeBytes(
         audio.bytes,
@@ -113,15 +136,16 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
       if (!live()) return
       const { result } = await analyzer.analyze(decoded.samples, decoded.sampleRate, (stage, frac) => live() && onStatus({ kind: 'busy', stage, frac: 0.55 + 0.45 * frac }))
       if (!live()) return
-      sessionCache.set(id, { result, title: audio.title })
-      if (sessionCache.size > 20) sessionCache.delete(sessionCache.keys().next().value!)
-      onTitle(audio.title)
+      sessionCache.set(id, { result, audio: got })
+      if (sessionCache.size > 8) sessionCache.delete(sessionCache.keys().next().value!)
       onResult(result, false)
       onStatus({ kind: 'idle' })
     } catch (err) {
       if (ac.signal.aborted) return
       onStatus({ kind: 'idle' })
-      setError(err instanceof Error ? err.message : 'Analysis failed.')
+      const msg = err instanceof Error ? err.message : 'Analysis failed.'
+      setError(msg)
+      setBlocked(/blocking|bot check|could not fetch/i.test(msg))
     } finally {
       if (jobRef.current === ac) {
         jobRef.current = null
@@ -161,7 +185,7 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
           </button>
         ) : (
           <button type="submit" className="btn primary" disabled={!input.trim() || server === 'missing'}>
-            Analyse
+            Convert &amp; analyse
           </button>
         )}
       </form>
@@ -172,10 +196,18 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
         </p>
       )}
       {error && (
-        <p className="note error" role="alert">
+        <div className="note error" role="alert">
           {error}
-        </p>
+          {blocked && (
+            <div className="note-actions">
+              <button type="button" className="btn small" onClick={onUseFile}>
+                ♪ Upload the audio file instead
+              </button>
+            </div>
+          )}
+        </div>
       )}
+      {fetched && <DownloadCard audio={fetched} />}
       {playerError && (
         <p className="note warn">
           {playerError} The chord analysis still works, but without synced playback.
@@ -186,6 +218,71 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
           <div ref={hostRef} className="player-host" />
         </div>
       )}
+    </div>
+  )
+}
+
+const MP3_RATES = [128, 192, 320] as const
+
+/** Converted-file card: thumbnail, title and MP3 / original-audio downloads. */
+function DownloadCard({ audio }: { audio: Fetched }) {
+  const [kbps, setKbps] = useState<number>(192)
+  const [enc, setEnc] = useState<{ frac: number } | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const acRef = useRef<AbortController | null>(null)
+  useEffect(() => () => acRef.current?.abort(), [])
+  const ext = audio.blob.type === 'audio/webm' ? 'webm' : 'm4a'
+  const mb = (audio.blob.size / 1e6).toFixed(1)
+
+  const mp3 = async () => {
+    acRef.current?.abort()
+    const ac = new AbortController()
+    acRef.current = ac
+    setErr(null)
+    setEnc({ frac: 0 })
+    try {
+      const out = await encodeMp3(audio.blob, kbps, (frac) => !ac.signal.aborted && setEnc({ frac }), ac.signal)
+      if (ac.signal.aborted) return
+      saveBlob(out, `${audio.title}.mp3`)
+    } catch (e) {
+      if (!ac.signal.aborted) setErr(e instanceof Error && e.name !== 'EncodingError' ? e.message : 'This browser could not convert the audio to MP3.')
+    } finally {
+      if (acRef.current === ac) setEnc(null)
+    }
+  }
+
+  return (
+    <div className="dl-card">
+      <img className="dl-thumb" src={`https://i.ytimg.com/vi/${audio.id}/mqdefault.jpg`} alt="" width={160} height={90} loading="lazy" referrerPolicy="no-referrer" />
+      <div className="dl-body">
+        <div className="dl-title" title={audio.title}>
+          {audio.title}
+        </div>
+        <div className="muted small">
+          {audio.duration > 0 ? `${formatTime(audio.duration)} · ` : ''}audio ready ({mb} MB)
+        </div>
+        <div className="dl-actions">
+          <div className="dl-mp3">
+            <label className="visually-hidden" htmlFor="mp3-rate">
+              MP3 quality
+            </label>
+            <select id="mp3-rate" value={kbps} onChange={(e) => setKbps(Number(e.target.value))} disabled={!!enc}>
+              {MP3_RATES.map((r) => (
+                <option key={r} value={r}>
+                  MP3 {r} kbps
+                </option>
+              ))}
+            </select>
+            <button type="button" className="btn small primary" onClick={() => void mp3()} disabled={!!enc}>
+              {enc ? `Converting… ${Math.round(enc.frac * 100)}%` : '⬇ Download MP3'}
+            </button>
+          </div>
+          <button type="button" className="btn small" onClick={() => saveBlob(audio.blob, `${audio.title}.${ext}`)}>
+            ⬇ Original .{ext}
+          </button>
+        </div>
+        {err && <p className="note error">{err}</p>}
+      </div>
     </div>
   )
 }

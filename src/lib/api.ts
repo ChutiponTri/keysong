@@ -18,6 +18,8 @@ export interface YouTubeAudio {
   bytes: ArrayBuffer
   title: string
   duration: number
+  /** audio/mp4 (AAC) or audio/webm (Opus) */
+  mime: string
 }
 
 /** Fetch the (low-bitrate) audio track of a video through the server. */
@@ -74,8 +76,8 @@ export async function fetchYouTubeAudio(id: string, onProgress: (frac: number) =
       throw new Error('The audio is too large.')
     }
     chunks.push(r.value)
-    // without a size hint, assume ~70 kbit/s
-    const total = expected || duration * 9000
+    // without a size hint, assume ~130 kbit/s
+    const total = expected || duration * 16500
     if (total > 0) onProgress(Math.min(0.99, received / total))
   }
   if (received === 0) throw new Error('The server returned no audio.')
@@ -85,5 +87,6 @@ export async function fetchYouTubeAudio(id: string, onProgress: (frac: number) =
     bytes.set(c, off)
     off += c.length
   }
-  return { bytes: bytes.buffer, title, duration }
+  const mime = type.startsWith('audio/') ? type.split(';')[0] : 'audio/mp4'
+  return { bytes: bytes.buffer, title, duration, mime }
 }

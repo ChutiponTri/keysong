@@ -1,7 +1,8 @@
 .app {
   max-width: 1100px;
   margin: 0 auto;
-  padding: 24px 20px 40px;
+  padding: max(24px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(40px, env(safe-area-inset-bottom))
+    max(20px, env(safe-area-inset-left));
 }
 
 .visually-hidden {
@@ -234,14 +235,15 @@
 }
 .file-name {
   font-weight: 600;
-  max-width: 340px;
+  max-width: min(340px, 100%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .file-player audio {
-  flex: 1;
-  min-width: 260px;
+  flex: 1 1 260px;
+  min-width: 0;
+  width: 100%;
 }
 
 .note {
@@ -456,14 +458,6 @@
   overflow: hidden;
   background: var(--card);
 }
-@media (max-width: 720px) {
-  .sheet {
-    grid-template-columns: repeat(2, 1fr);
-  }
-  .now-chord {
-    font-size: 2.4rem;
-  }
-}
 .bar {
   position: relative;
   display: flex;
@@ -671,4 +665,267 @@
 }
 .attribution a {
   color: var(--accent);
+}
+
+/* ---------- lyrics source / transcription ---------- */
+.seg-control {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 12px;
+  background: var(--bg-2);
+  border-radius: 10px;
+  max-width: 100%;
+}
+.seg-control button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 6px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.seg-control button.active {
+  background: var(--card-2);
+  color: var(--text);
+}
+.progress.small {
+  margin: 4px 0 10px;
+}
+.note-actions {
+  margin-top: 8px;
+}
+
+/* ---------- converted-audio card (YouTube) ---------- */
+.dl-card {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-2);
+}
+.dl-thumb {
+  flex: none;
+  width: 160px;
+  height: 90px;
+  object-fit: cover;
+  border-radius: 8px;
+  background: #000;
+}
+.dl-body {
+  flex: 1;
+  min-width: 0;
+}
+.dl-title {
+  font-weight: 600;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.dl-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.dl-mp3 {
+  display: flex;
+  gap: 6px;
+}
+.dl-mp3 select,
+.lyrics-bar select {
+  background: var(--card-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
+/* ---------- responsive ---------- */
+/* touch screens (iPhone, iPad): comfortable tap targets, no hover-only affordances */
+@media (pointer: coarse) {
+  .btn,
+  .tab,
+  .chip,
+  .seg-control button,
+  select {
+    min-height: 40px;
+  }
+  .btn.small {
+    padding: 7px 12px;
+  }
+  .lyr-row {
+    padding: 6px 8px;
+  }
+}
+
+/* tablets and small laptops */
+@media (max-width: 900px) {
+  .cards {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .stats-card {
+    grid-column: 1 / -1;
+  }
+}
+
+/* phones */
+@media (max-width: 640px) {
+  .app {
+    padding-left: max(12px, env(safe-area-inset-left));
+    padding-right: max(12px, env(safe-area-inset-right));
+    padding-top: max(14px, env(safe-area-inset-top));
+  }
+  .header {
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .logo {
+    width: 40px;
+    height: 40px;
+    font-size: 22px;
+  }
+  .header h1 {
+    font-size: 1.35rem;
+  }
+  .tagline {
+    font-size: 0.85rem;
+  }
+  .badge {
+    font-size: 0.78rem;
+    padding: 4px 10px;
+  }
+  .panel {
+    padding: 12px;
+  }
+  .tabs {
+    width: 100%;
+  }
+  .tabs .tab {
+    flex: 1;
+    padding: 8px 6px;
+    font-size: 0.92rem;
+  }
+  /* iOS zooms into inputs under 16px */
+  input,
+  select {
+    font-size: 16px;
+  }
+  .url-form {
+    flex-direction: column;
+  }
+  .url-form .btn {
+    justify-content: center;
+  }
+  .cards {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .card {
+    padding: 14px;
+  }
+  .key-name {
+    font-size: 1.8rem;
+  }
+  .now-chord {
+    font-size: 2.4rem;
+  }
+  .toolbar {
+    gap: 10px 14px;
+    padding: 10px 12px;
+  }
+  .toolbar .spacer {
+    display: none;
+  }
+  .sheet {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .bar {
+    min-height: 52px;
+  }
+  .slot {
+    font-size: 0.95rem;
+  }
+  .lyrics-panel {
+    padding: 12px 10px;
+  }
+  .seg-control {
+    display: flex;
+  }
+  .seg-control button {
+    flex: 1;
+    padding: 6px 6px;
+  }
+  .lyrics-bar .select {
+    flex: 1 1 140px;
+  }
+  .lyrics-bar .select select {
+    flex: 1;
+    min-width: 0;
+  }
+  .lyrics {
+    max-height: 70vh;
+    max-height: 70svh;
+    padding-bottom: 30vh;
+  }
+  .lyr-row {
+    font-size: 1rem;
+  }
+  .dl-card {
+    flex-direction: column;
+  }
+  /* the video player right below already shows the picture */
+  .dl-thumb {
+    display: none;
+  }
+  .dl-mp3 {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .dl-mp3 select {
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+  .dl-mp3 .btn {
+    flex: 1;
+    justify-content: center;
+  }
+  .dl-actions > .btn {
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+  .howto {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+  .used ul {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  }
+}
+
+/* very narrow phones (iPhone SE / mini) */
+@media (max-width: 380px) {
+  .stats-card {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .stat-value {
+    font-size: 1.25rem;
+  }
+  .tabs .tab {
+    font-size: 0.85rem;
+  }
+  .dl-mp3 {
+    flex-direction: column;
+  }
+  .seg-control button {
+    font-size: 0.85rem;
+    white-space: normal;
+  }
 }
