@@ -18,7 +18,7 @@ export interface LyricsState {
 }
 
 /** Finds lyrics for the song title and lays the chords out over them. */
-export function useLyrics(title: string, duration: number, chords: ChordEvent[], name: (c: ChordEvent) => string, enabled = true): LyricsState {
+export function useLyrics(title: string, duration: number, chords: ChordEvent[], name: (c: ChordEvent) => string): LyricsState {
   // user edits are tied to the title they were made for, so a new song resets them
   const [custom, setCustom] = useState<{ title: string; query: string } | null>(null)
   const query = custom?.title === title ? custom.query : cleanTitle(title)
@@ -27,7 +27,7 @@ export function useLyrics(title: string, duration: number, chords: ChordEvent[],
   const [offsetState, setOffsetState] = useState<{ id: number; offset: number } | null>(null)
 
   useEffect(() => {
-    if (!query || !enabled) return
+    if (!query) return
     const ac = new AbortController()
     searchLyrics(query, duration, ac.signal).then(
       (tracks) => setFetched({ query, tracks, error: null }),
@@ -36,7 +36,7 @@ export function useLyrics(title: string, duration: number, chords: ChordEvent[],
       },
     )
     return () => ac.abort()
-  }, [query, duration, enabled])
+  }, [query, duration])
 
   const current = fetched?.query === query ? fetched : null
   const tracks = current?.tracks ?? []
@@ -52,7 +52,7 @@ export function useLyrics(title: string, duration: number, chords: ChordEvent[],
   return {
     query,
     setQuery: (q) => setCustom({ title, query: q }),
-    loading: enabled && !!query && !current,
+    loading: !!query && !current,
     error: current?.error ?? null,
     tracks,
     track,

@@ -5,8 +5,7 @@ import { buildBars, chordIndexAt, download, exportJson, exportText, formatTime, 
 import { lyricsChordText } from '../lib/lyrics.ts'
 import type { Playback } from '../types.ts'
 import { useLyrics } from '../lib/useLyrics.ts'
-import { useTranscript } from '../lib/useTranscript.ts'
-import { LyricsPanel, type LyricSource } from './Lyrics.tsx'
+import { LyricsPanel } from './Lyrics.tsx'
 
 interface Props {
   result: AnalysisResult
@@ -15,8 +14,6 @@ interface Props {
   playback: Playback | null
   options: ViewOptions
   onOptions: Dispatch<SetStateAction<ViewOptions>>
-  /** the song's audio, for lyrics transcription */
-  audio: Blob | null
 }
 
 function usePlaybackTime(playback: Playback | null): number {
@@ -40,17 +37,14 @@ function usePlaybackTime(playback: Playback | null): number {
 // ≈ 15th percentile of chord confidence on real recordings
 const LOW_CONF = 0.16
 
-export function Results({ result, live, title, playback, options, onOptions, audio }: Props) {
+export function Results({ result, live, title, playback, options, onOptions }: Props) {
   const view = useMemo(() => makeView(result, options), [result, options])
   const bars = useMemo(() => buildBars(result), [result])
   const time = usePlaybackTime(playback)
-  const [lyricSource, setLyricSource] = useState<LyricSource>('audio')
-  const lyrics = useLyrics(title, result.duration, result.chords, view.name, lyricSource === 'online')
-  const transcript = useTranscript(audio, result.duration, result.chords, view.name)
-  const [mode, setSheetMode] = useState<'grid' | 'lyrics'>('lyrics')
-  const lyricRows = lyricSource === 'audio' ? transcript.rows : lyrics.rows
-  const lyricsNote =
-    lyricSource === 'audio' ? 'transcribed from the audio' : `${lyrics.track?.artist} – ${lyrics.track?.track}, via LRCLIB`
+  const lyrics = useLyrics(title, result.duration, result.chords, view.name)
+  const [sheetMode, setSheetMode] = useState<'grid' | 'lyrics' | null>(null)
+  // default to lyrics + chords when synced lyrics were found
+  const mode = sheetMode ?? (lyrics.rows ? 'lyrics' : 'grid')
   const idx = chordIndexAt(result.chords, time)
   const current = idx >= 0 ? result.chords[idx] : null
   let next: ChordEvent | null = null
@@ -201,7 +195,7 @@ export function Results({ result, live, title, playback, options, onOptions, aud
             download(
               `${baseName} - chords.txt`,
               exportText(baseName, result, view, options) +
-                (lyricRows ? `\n\nLyrics with chords (${lyricsNote})\n\n${lyricsChordText(lyricRows)}\n` : ''),
+                (lyrics.rows ? `\n\nLyrics with chords (${lyrics.track?.artist} – ${lyrics.track?.track}, via LRCLIB)\n\n${lyricsChordText(lyrics.rows)}\n` : ''),
               'text/plain',
             )
           }>
@@ -217,22 +211,11 @@ export function Results({ result, live, title, playback, options, onOptions, aud
           Chord grid
         </button>
         <button type="button" className={`tab${mode === 'lyrics' ? ' active' : ''}`} aria-pressed={mode === 'lyrics'} onClick={() => setSheetMode('lyrics')}>
-          Lyrics + chords{(lyricSource === 'online' ? lyrics.loading : transcript.status === 'running') ? ' …' : ''}
+          Lyrics + chords{lyrics.loading ? ' …' : ''}
         </button>
       </div>
 
-      {mode === 'lyrics' && (
-        <LyricsPanel
-          source={lyricSource}
-          onSource={setLyricSource}
-          transcript={transcript}
-          lyrics={lyrics}
-          time={time}
-          playback={playback}
-          duration={result.duration}
-          hasAudio={!!audio}
-        />
-      )}
+      {mode === 'lyrics' && <LyricsPanel lyrics={lyrics} time={time} playback={playback} duration={result.duration} />}
 
       {mode === 'grid' && (
       <div className="sheet" aria-label="Chord sheet">

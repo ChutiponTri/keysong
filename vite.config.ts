@@ -6,8 +6,7 @@ import { CSP } from './security.config.ts'
  * Inject the Content-Security-Policy as a <meta> tag in production builds,
  * so it applies even on static hosts that cannot set headers (GitHub Pages,
  * S3, …). Skipped in dev because Vite's HMR client needs inline scripts.
- * `frame-ancestors` is not valid in <meta>; it is set via public/_headers
- * and vercel.json instead.
+ * `frame-ancestors` is not valid in <meta>; the server sends it as a header.
  */
 function cspMeta(): Plugin {
   return {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { AnalysisResult } from '../dsp/analyze.ts'
 import type { AnalyzerClient } from '../lib/analyzer.ts'
-import { fetchYouTubeAudio, serverAvailable } from '../lib/api.ts'
+import { AccessCodeError, fetchYouTubeAudio, serverAvailable } from '../lib/api.ts'
 import { decodeBytes } from '../lib/decode.ts'
 import { encodeMp3, saveBlob } from '../lib/mp3.ts'
 import { formatTime } from '../lib/sheet.ts'
@@ -14,7 +14,6 @@ interface Props {
   onStatus: (s: Status) => void
   onPlayback: (p: Playback | null) => void
   onTitle: (t: string) => void
-  onAudio: (a: Blob | null) => void
   onUseFile: () => void
 }
 
@@ -28,7 +27,7 @@ interface Fetched {
 // results already computed this session (video id → analysis + audio), newest last
 const sessionCache = new Map<string, { result: AnalysisResult; audio: Fetched }>()
 
-export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitle, onAudio, onUseFile }: Props) {
+export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitle, onUseFile }: Props) {
   const [input, setInput] = useState('')
   const [video, setVideo] = useState<{ id: string; start: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -37,12 +36,18 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
   const [blocked, setBlocked] = useState(false)
   const [fetched, setFetched] = useState<Fetched | null>(null)
   const [server, setServer] = useState<'checking' | 'ok' | 'missing'>('checking')
+  const [locked, setLocked] = useState(false)
+  const [code, setCode] = useState(() => readCode())
   const hostRef = useRef<HTMLDivElement>(null)
   const jobRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     const ac = new AbortController()
-    void serverAvailable(ac.signal).then((ok) => !ac.signal.aborted && setServer(ok ? 'ok' : 'missing'))
+    void serverAvailable(ac.signal).then((info) => {
+      if (ac.signal.aborted) return
+      setServer(info.youtube ? 'ok' : 'missing')
+      setLocked(info.locked)
+    })
     return () => ac.abort()
   }, [])
 
@@ -106,13 +111,11 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
     setBlocked(false)
     setPlayerError(null)
     setFetched(null)
-    onAudio(null)
     onResult(null, false)
     setVideo({ id, start: parseStartSeconds(input) })
     const cached = sessionCache.get(id)
     if (cached) {
       setFetched(cached.audio)
-      onAudio(cached.audio.blob)
       onTitle(cached.audio.title)
       onResult(cached.result, false)
       return
@@ -121,12 +124,11 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
     onStatus({ kind: 'busy', stage: 'Fetching audio from YouTube', frac: 0 })
     const live = () => !ac.signal.aborted
     try {
-      const audio = await fetchYouTubeAudio(id, (f) => live() && onStatus({ kind: 'busy', stage: 'Downloading audio', frac: 0.05 + 0.45 * f }), ac.signal)
+      const audio = await fetchYouTubeAudio(id, locked ? code.trim() : '', (f) => live() && onStatus({ kind: 'busy', stage: 'Downloading audio', frac: 0.05 + 0.45 * f }), ac.signal)
       if (!live()) return
       // keep a copy: decoding detaches the buffer
       const got: Fetched = { id, blob: new Blob([audio.bytes], { type: audio.mime }), title: audio.title, duration: audio.duration }
       setFetched(got)
-      onAudio(got.blob)
       onTitle(audio.title)
       onStatus({ kind: 'busy', stage: 'Decoding audio', frac: 0.5 })
       const decoded = await decodeBytes(
@@ -136,6 +138,7 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
       if (!live()) return
       const { result } = await analyzer.analyze(decoded.samples, decoded.sampleRate, (stage, frac) => live() && onStatus({ kind: 'busy', stage, frac: 0.55 + 0.45 * frac }))
       if (!live()) return
+      if (locked) saveCode(code.trim())
       sessionCache.set(id, { result, audio: got })
       if (sessionCache.size > 8) sessionCache.delete(sessionCache.keys().next().value!)
       onResult(result, false)
@@ -143,6 +146,10 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
     } catch (err) {
       if (ac.signal.aborted) return
       onStatus({ kind: 'idle' })
+      if (err instanceof AccessCodeError) {
+        setLocked(true)
+        saveCode('')
+      } else if (locked) saveCode(code.trim())
       const msg = err instanceof Error ? err.message : 'Analysis failed.'
       setError(msg)
       setBlocked(/blocking|bot check|could not fetch/i.test(msg))
@@ -184,11 +191,28 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
             Cancel
           </button>
         ) : (
-          <button type="submit" className="btn primary" disabled={!input.trim() || server === 'missing'}>
+          <button type="submit" className="btn primary" disabled={!input.trim() || server === 'missing' || (locked && !code.trim())}>
             Convert &amp; analyse
           </button>
         )}
       </form>
+      {locked && (
+        <div className="code-row">
+          <label htmlFor="access-code" className="card-label">
+            Access code
+          </label>
+          <input
+            id="access-code"
+            type="password"
+            autoComplete="current-password"
+            maxLength={200}
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            placeholder="Ask the owner of this server"
+            disabled={busy}
+          />
+        </div>
+      )}
       {server === 'missing' && (
         <p className="note warn">
           YouTube analysis needs the Keysong server, which isn’t running here (static hosting). Upload an MP3 instead, or
@@ -285,4 +309,22 @@ function DownloadCard({ audio }: { audio: Fetched }) {
       </div>
     </div>
   )
+}
+
+// the access code is remembered on this device only after it worked once
+const CODE_KEY = 'keysong.accessCode'
+function readCode(): string {
+  try {
+    return localStorage.getItem(CODE_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+function saveCode(v: string) {
+  try {
+    if (v) localStorage.setItem(CODE_KEY, v)
+    else localStorage.removeItem(CODE_KEY)
+  } catch {
+    /* private mode */
+  }
 }

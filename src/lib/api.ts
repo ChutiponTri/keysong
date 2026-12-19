@@ -1,18 +1,27 @@
-/** Client for the /api/youtube endpoint (Vercel Function or self-hosted server, same origin). */
+/** Client for the /api/youtube endpoint of the self-hosted server (same origin). */
 import { ID_RE } from './ytid.ts'
 
 const MAX_AUDIO_BYTES = 40 * 1024 * 1024
 
-export async function serverAvailable(signal?: AbortSignal): Promise<boolean> {
+export interface ServerInfo {
+  youtube: boolean
+  /** an access code is required */
+  locked: boolean
+}
+
+export async function serverAvailable(signal?: AbortSignal): Promise<ServerInfo> {
   try {
     const r = await fetch('api/youtube', { signal, cache: 'no-store', credentials: 'same-origin' })
-    if (!r.ok || !(r.headers.get('content-type') ?? '').includes('application/json')) return false
-    const j = (await r.json()) as { youtube?: unknown }
-    return j.youtube === true
+    if (!r.ok || !(r.headers.get('content-type') ?? '').includes('application/json')) return { youtube: false, locked: false }
+    const j = (await r.json()) as { youtube?: unknown; locked?: unknown }
+    return { youtube: j.youtube === true, locked: j.locked === true }
   } catch {
-    return false
+    return { youtube: false, locked: false }
   }
 }
+
+/** Thrown when the server rejects the access code. */
+export class AccessCodeError extends Error {}
 
 export interface YouTubeAudio {
   bytes: ArrayBuffer
@@ -23,14 +32,14 @@ export interface YouTubeAudio {
 }
 
 /** Fetch the (low-bitrate) audio track of a video through the server. */
-export async function fetchYouTubeAudio(id: string, onProgress: (frac: number) => void, signal: AbortSignal): Promise<YouTubeAudio> {
+export async function fetchYouTubeAudio(id: string, code: string, onProgress: (frac: number) => void, signal: AbortSignal): Promise<YouTubeAudio> {
   if (!ID_RE.test(id)) throw new Error('Invalid video id.')
   let res: Response
   try {
     res = await fetch('api/youtube', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id }),
+      body: JSON.stringify(code ? { id, code } : { id }),
       signal,
       credentials: 'same-origin',
       cache: 'no-store',
@@ -48,6 +57,7 @@ export async function fetchYouTubeAudio(id: string, onProgress: (frac: number) =
     } catch {
       /* not JSON */
     }
+    if (res.status === 401) throw new AccessCodeError(msg)
     throw new Error(msg)
   }
   let title = 'YouTube video'

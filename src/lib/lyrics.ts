@@ -7,7 +7,6 @@
  * and React renders it as text.
  */
 import type { ChordEvent } from '../dsp/analyze.ts'
-import type { TimedLine } from './transcript.ts'
 
 const API = 'https://lrclib.net/api/search'
 const MAX_TEXT = 100_000
@@ -150,8 +149,6 @@ export interface LyricSeg {
   /** chord symbol placed at the start of this segment */
   chord: string | null
   text: string
-  /** length of the word the chord sits on (default: up to the first space) */
-  anchor?: number
 }
 
 export interface LyricRow {
@@ -173,9 +170,9 @@ function snapToWord(text: string, i: number): number {
   return i - a <= b - i || b >= text.length ? a : b
 }
 
-function rowFromPlacements(t: number, text: string, placed: { pos: number; chord: string; len?: number }[], instrumental: boolean): LyricRow {
+function rowFromPlacements(t: number, text: string, placed: { pos: number; chord: string }[], instrumental: boolean): LyricRow {
   // merge chords that land on the same position ("G D" over one word)
-  const merged: { pos: number; chord: string; len?: number }[] = []
+  const merged: { pos: number; chord: string }[] = []
   for (const p of placed) {
     const last = merged[merged.length - 1]
     if (last && p.pos <= last.pos) last.chord += ` ${p.chord}`
@@ -183,11 +180,7 @@ function rowFromPlacements(t: number, text: string, placed: { pos: number; chord
   }
   const segs: LyricSeg[] = []
   if (!merged.length || merged[0].pos > 0) segs.push({ chord: null, text: text.slice(0, merged[0]?.pos ?? text.length) })
-  merged.forEach((p, i) => {
-    const seg: LyricSeg = { chord: p.chord, text: text.slice(p.pos, merged[i + 1]?.pos ?? text.length) }
-    if (p.len !== undefined) seg.anchor = p.len
-    segs.push(seg)
-  })
+  merged.forEach((p, i) => segs.push({ chord: p.chord, text: text.slice(p.pos, merged[i + 1]?.pos ?? text.length) }))
   return { t, segs: segs.filter((s) => s.chord || s.text), instrumental }
 }
 
@@ -240,73 +233,6 @@ export function layoutLyrics(lines: LyricLine[], chords: ChordEvent[], name: (c:
     push(rowFromPlacements(t, text, placed, false))
     if (gapIsLong) instrumentalRow(end, next)
   }
-  return rows
-}
-
-/**
- * Place chords over transcribed lyrics with word timings: every chord change sits on
- * the word being sung when it happens. Chords between lines get chord-only rows.
- */
-export function layoutTimedLines(lines: TimedLine[], chords: ChordEvent[], name: (c: ChordEvent) => string, duration: number): LyricRow[] {
-  const voiced = chords.filter((c) => c.root >= 0)
-  const rows: LyricRow[] = []
-  let lastShown = ''
-  let ci = 0 // next chord not yet placed
-  const push = (row: LyricRow) => {
-    rows.push(row)
-    for (const sg of row.segs) if (sg.chord) lastShown = sg.chord.split(' ').pop()!
-  }
-  // chords that start before `until` and haven't been placed: chord-only rows of up to 8
-  const instrumental = (until: number) => {
-    const cs: ChordEvent[] = []
-    while (ci < voiced.length && voiced[ci].start < until) cs.push(voiced[ci++])
-    const named = cs.map((c) => ({ t: c.start, chord: name(c) })).filter((c, i, a) => i === 0 ? c.chord !== lastShown : c.chord !== a[i - 1].chord)
-    for (let i = 0; i < named.length; i += 8) {
-      const part = named.slice(i, i + 8)
-      push(rowFromPlacements(part[0].t, '', part.map((c) => ({ pos: 0, chord: c.chord })), true))
-    }
-  }
-
-  for (let li = 0; li < lines.length; li++) {
-    const line = lines[li]
-    const words = line.words
-    if (!words.length) continue
-    const nextStart = li + 1 < lines.length ? lines[li + 1].start : duration
-    // a chord that lands just before the first word (anticipation) belongs to this line
-    instrumental(line.start - 0.6)
-    const lineEnd = Math.min(nextStart - 0.6, line.end + 0.4)
-    let text = ''
-    const pos: number[] = []
-    const len: number[] = []
-    for (const w of words) {
-      const lead = w.text.length - w.text.trimStart().length
-      pos.push(text.length + lead)
-      len.push(w.text.trim().length)
-      text += w.text
-    }
-    const placed: { pos: number; chord: string; len: number }[] = []
-    // the chord already sounding when the line starts
-    const sounding = voiced.find((c) => c.start <= line.start && c.end > line.start + 0.05)
-    if (sounding && name(sounding) !== lastShown) placed.push({ pos: pos[0], chord: name(sounding), len: len[0] })
-    while (ci < voiced.length && voiced[ci].start < lineEnd) {
-      const c = voiced[ci++]
-      if (c.start <= line.start) {
-        if (c === sounding || c.end <= line.start + 0.05) continue
-        placed.push({ pos: pos[0], chord: name(c), len: len[0] })
-        continue
-      }
-      // the word sung at the chord change: the one starting nearest to it
-      let best = 0
-      for (let k = 1; k < words.length; k++) if (Math.abs(words[k].start - c.start) < Math.abs(words[best].start - c.start)) best = k
-      const nm = name(c)
-      const prevChord = placed[placed.length - 1]?.chord ?? lastShown
-      if (nm === prevChord) continue
-      placed.push({ pos: pos[best], chord: nm, len: len[best] })
-    }
-    placed.sort((a, b) => a.pos - b.pos)
-    push(rowFromPlacements(line.start, text, placed, false))
-  }
-  instrumental(duration + 1)
   return rows
 }
 

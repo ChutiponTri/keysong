@@ -1,37 +1,32 @@
 /**
- * YouTube audio endpoint, a Vercel Function (zero-config `api/` folder) that is
- * also mounted by the self-hosted server (server/index.ts).
+ * YouTube audio endpoint, mounted by the self-hosted server (server/index.ts),
+ * meant to run on a home machine and be reached through a Cloudflare Tunnel.
  *
- *   GET  /api/youtube                  → {"ok":true,"youtube":boolean}   (health)
- *   POST /api/youtube {"id":"<11 chars>"}
+ *   GET  /api/youtube                  → {"ok":true,"youtube":boolean,"locked":boolean}   (health)
+ *   POST /api/youtube {"id":"<11 chars>","code"?:"…"}
  *        → 200 audio stream (AAC/M4A ~128 kbit/s, ~4 MB per song; Opus/WebM as fallback) with headers
  *          X-Title (URI-encoded), X-Duration (s), X-Audio-Size (bytes, if known)
  *        → 4xx/5xx {"error":"…"}
  *
- * The browser decodes the audio, runs the analysis and (on request) encodes the
- * MP3 download itself, so this function only needs yt-dlp: no ffmpeg, little CPU.
+ * The browser decodes the audio, runs the analysis and encodes the MP3 download
+ * itself, so this only needs yt-dlp: no ffmpeg, little CPU.
  *
- * Bot checks: YouTube challenges many datacenter IPs ("Sign in to confirm you're
- * not a bot"). Converter sites get around this with pools of proxies; here
- * YTDLP_PROXY takes a comma-separated list and a blocked attempt is retried
- * through the next proxy (up to 3 attempts). YTDLP_COOKIES also helps.
- *
- * yt-dlp resolution: YTDLP_PATH if set; on Vercel (or YTDLP_AUTO_DOWNLOAD=1)
- * the official release binary is downloaded to /tmp on cold start and verified
- * against the release's SHA2-256SUMS (or YTDLP_SHA256 if pinned); else `yt-dlp` on PATH.
+ * yt-dlp: YTDLP_PATH if set; else with YTDLP_AUTO_DOWNLOAD=1 (npm run home) the
+ * official release binary is kept in a private data directory (mode 700), checked
+ * against the release's SHA2-256SUMS at every start (which also updates it), and
+ * never run from a shared location like /tmp; else `yt-dlp` on PATH.
  *
  * Security: strict id validation (the URL is built here), argv-only spawn with
- * --no-config, same-origin enforcement, body/size/time/concurrency caps,
- * per-IP rate limiting, and fixed error messages (raw tool output is only logged).
- *
- * Only `node:` built-ins are imported, so the file deploys as-is on Vercel.
+ * --no-config/--no-plugin-dirs and a minimal environment, same-origin enforcement,
+ * optional access code, per-IP (Cloudflare's CF-Connecting-IP when TRUST_PROXY=1)
+ * and global rate limits, body/size/time/concurrency caps, and fixed error
+ * messages (raw tool output is only logged).
  */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { constants } from 'node:fs'
-import { access, rename, writeFile } from 'node:fs/promises'
+import { createHash, timingSafeEqual } from 'node:crypto'
+import { chmod, lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 // keep in sync with src/lib/ytid.ts and src/dsp/analyze.ts
@@ -50,19 +45,27 @@ const cfg = {
   rateLimitMax: int(env.RATE_LIMIT_MAX, 15, 1, 100_000),
   rateLimitWindowMs: 10 * 60_000,
   jobTimeoutMs: int(env.JOB_TIMEOUT_MS, 120_000, 10_000, 800_000),
-  trustProxy: env.TRUST_PROXY === '1' || !!env.VERCEL,
+  // per-instance cap on conversions, protects the home IP's reputation with YouTube
+  globalPerHour: int(env.GLOBAL_LIMIT_PER_HOUR, 60, 1, 100_000),
+  trustProxy: env.TRUST_PROXY === '1',
+  accessCode: (env.ACCESS_CODE ?? '').trim(),
   proxies: (env.YTDLP_PROXY ?? '')
     .split(',')
     .map((p) => p.trim())
     .filter((p) => /^(https?|socks5h?|socks4a?):\/\/\S+$/i.test(p)),
   directFirst: env.YTDLP_DIRECT_FIRST === '1',
+  // e.g. "firefox" or "chrome": use the YouTube login of a browser on this machine (strongest fix for bot checks)
+  cookiesFromBrowser: /^(firefox|chrome|chromium|brave|edge|opera|vivaldi|safari)(:[^\s]{1,200})?$/i.test(env.YTDLP_COOKIES_FROM_BROWSER ?? '')
+    ? env.YTDLP_COOKIES_FROM_BROWSER!
+    : '',
 }
 
 let proxyCursor = 0
 /** Network routes to try, in order: proxies rotate between requests so load spreads over the pool. */
 function routes(): (string | undefined)[] {
   const n = cfg.proxies.length
-  if (!n) return [undefined]
+  // no proxies: one retry, since YouTube's bot check on home IPs is often intermittent
+  if (!n) return [undefined, undefined]
   const start = proxyCursor++ % n
   const rotated = [...cfg.proxies.slice(start), ...cfg.proxies.slice(0, start)].slice(0, cfg.directFirst ? 2 : 3)
   return cfg.directFirst ? [undefined, ...rotated] : rotated
@@ -106,6 +109,26 @@ async function fetchBytes(url: string, limit: number): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
+/** Private per-user directory for the yt-dlp binary and cookies (never a shared dir like /tmp). */
+let dataDirPromise: Promise<string> | null = null
+function dataDir(): Promise<string> {
+  dataDirPromise ??= (async () => {
+    const dir = env.KEYSONG_DATA_DIR || join(env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'keysong')
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    const st = await lstat(dir)
+    if (!st.isDirectory() || st.isSymbolicLink()) throw new Error(`${dir} is not a directory`)
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Error(`${dir} is owned by another user`)
+    if (st.mode & 0o077) await chmod(dir, 0o700)
+    return dir
+  })().catch((e) => {
+    dataDirPromise = null
+    throw e
+  })
+  return dataDirPromise
+}
+
+const sha256 = (b: Buffer) => createHash('sha256').update(b).digest('hex')
+
 async function downloadYtdlp(): Promise<string> {
   if (process.platform !== 'linux') throw new Error('auto-download only supports Linux; set YTDLP_PATH')
   const asset = process.arch === 'arm64' ? 'yt-dlp_linux_aarch64' : 'yt-dlp_linux'
@@ -115,33 +138,49 @@ async function downloadYtdlp(): Promise<string> {
     version === 'latest'
       ? 'https://github.com/yt-dlp/yt-dlp/releases/latest/download'
       : `https://github.com/yt-dlp/yt-dlp/releases/download/${version}`
-  const dest = join(tmpdir(), `keysong-${asset}-${version}`)
-  try {
-    await access(dest, constants.X_OK)
-    return dest // warm instance
-  } catch {
-    /* not downloaded yet */
+  const dest = join(await dataDir(), asset)
+  const current = await readFile(dest).catch(() => null)
+
+  // expected hash: pinned, else from the release's checksum list (fetched every start, so "latest" updates itself)
+  let expected = (env.YTDLP_SHA256 || '').toLowerCase()
+  if (!expected) {
+    try {
+      const sums = await fetchBytes(`${base}/SHA2-256SUMS`, 1024 * 1024)
+      expected = (
+        sums
+          .toString('utf8')
+          .split('\n')
+          .map((l) => l.trim().split(/\s+/))
+          .find((p) => p[1] === asset)?.[0] ?? ''
+      ).toLowerCase()
+    } catch (e) {
+      // offline: reuse the copy verified last time, if it is unchanged
+      const recorded = (await readFile(`${dest}.sha256`, 'utf8').catch(() => '')).trim()
+      if (current && recorded && sha256(current) === recorded) {
+        console.warn('[yt-dlp] could not check for updates; using the verified local copy')
+        return dest
+      }
+      throw e
+    }
   }
-  const [bin, sums] = await Promise.all([fetchBytes(`${base}/${asset}`, 200 * 1024 * 1024), fetchBytes(`${base}/SHA2-256SUMS`, 1024 * 1024)])
-  const listed = sums
-    .toString('utf8')
-    .split('\n')
-    .map((l) => l.trim().split(/\s+/))
-    .find((p) => p[1] === asset)?.[0]
-  const expected = (env.YTDLP_SHA256 || listed || '').toLowerCase()
   if (!/^[a-f0-9]{64}$/.test(expected)) throw new Error('no checksum for yt-dlp release')
-  const actual = createHash('sha256').update(bin).digest('hex')
-  if (actual !== expected) throw new Error('yt-dlp checksum mismatch')
-  const part = `${dest}.${process.pid}.${Date.now()}.part`
-  await writeFile(part, bin, { mode: 0o755 })
+  if (current && sha256(current) === expected) {
+    await chmod(dest, 0o700)
+    return dest
+  }
+  const bin = await fetchBytes(`${base}/${asset}`, 200 * 1024 * 1024)
+  if (sha256(bin) !== expected) throw new Error('yt-dlp checksum mismatch')
+  const part = `${dest}.${process.pid}.part`
+  await writeFile(part, bin, { mode: 0o700, flag: 'w' })
   await rename(part, dest)
-  console.log(`[yt-dlp] installed ${asset} (${version}) to ${dest}`)
+  await writeFile(`${dest}.sha256`, expected + '\n', { mode: 0o600 })
+  console.log(`[yt-dlp] installed ${asset} (${version}), verified, in ${dest}`)
   return dest
 }
 
 function resolveYtdlp(): Promise<string> {
   if (env.YTDLP_PATH) return Promise.resolve(env.YTDLP_PATH)
-  if (!env.VERCEL && env.YTDLP_AUTO_DOWNLOAD !== '1') return Promise.resolve('yt-dlp')
+  if (env.YTDLP_AUTO_DOWNLOAD !== '1') return Promise.resolve('yt-dlp')
   ytdlpPromise ??= downloadYtdlp().catch((e) => {
     ytdlpPromise = null
     throw e
@@ -150,12 +189,12 @@ function resolveYtdlp(): Promise<string> {
 }
 
 let cookiesPath: Promise<string | undefined> | null = null
-/** YTDLP_COOKIES (file path) or YTDLP_COOKIES_BASE64 (file content, e.g. for Vercel env vars). */
+/** YTDLP_COOKIES (file path) or YTDLP_COOKIES_BASE64 (file content), copied into the private data dir. */
 function resolveCookies(): Promise<string | undefined> {
   cookiesPath ??= (async () => {
     if (env.YTDLP_COOKIES) return env.YTDLP_COOKIES
     if (!env.YTDLP_COOKIES_BASE64) return undefined
-    const p = join(tmpdir(), 'keysong-cookies.txt')
+    const p = join(await dataDir(), 'cookies.txt')
     await writeFile(p, Buffer.from(env.YTDLP_COOKIES_BASE64, 'base64'), { mode: 0o600 })
     return p
   })()
@@ -164,8 +203,8 @@ function resolveCookies(): Promise<string | undefined> {
 
 let healthCache: { at: number; ok: boolean } | null = null
 async function youtubeAvailable(): Promise<boolean> {
-  // On Vercel the binary is fetched lazily; don't trigger a download for a health check.
-  if (env.VERCEL || env.YTDLP_AUTO_DOWNLOAD === '1') return true
+  // the auto-downloaded binary is fetched lazily; don't trigger a download for a health check
+  if (env.YTDLP_AUTO_DOWNLOAD === '1') return true
   if (healthCache && Date.now() - healthCache.at < 60_000) return healthCache.ok
   const ok = await new Promise<boolean>((resolve) => {
     const p = spawn(env.YTDLP_PATH || 'yt-dlp', ['--version'], { stdio: 'ignore', shell: false })
@@ -190,13 +229,35 @@ function rateLimited(ip: string): boolean {
   return ++h.count > cfg.rateLimitMax
 }
 
+let globalWindow = { count: 0, reset: 0 }
+function globalLimited(): boolean {
+  const now = Date.now()
+  if (globalWindow.reset <= now) globalWindow = { count: 0, reset: now + 3600_000 }
+  return ++globalWindow.count > cfg.globalPerHour
+}
+
+/**
+ * Behind Cloudflare (TRUST_PROXY=1), CF-Connecting-IP is set by Cloudflare's edge and
+ * overwrites anything the client sent, unlike X-Forwarded-For whose first entry the
+ * client controls. Only trust it when the server listens on localhost (the default),
+ * so nothing but cloudflared can reach it.
+ */
 function clientIp(req: IncomingMessage): string {
   if (cfg.trustProxy) {
-    const xff = req.headers['x-forwarded-for']
-    const first = (Array.isArray(xff) ? xff[0] : xff)?.split(',')[0]?.trim()
-    if (first) return first
+    const cf = req.headers['cf-connecting-ip']
+    const ip = (Array.isArray(cf) ? cf[0] : cf)?.trim()
+    if (ip && ip.length <= 64) return ip
   }
   return req.socket?.remoteAddress ?? 'unknown'
+}
+
+function codeOk(given: unknown): boolean {
+  if (!cfg.accessCode) return true
+  if (typeof given !== 'string' || given.length > 200) return false
+  // constant-time comparison of hashes (also hides the code's length)
+  const a = createHash('sha256').update(given).digest()
+  const b = createHash('sha256').update(cfg.accessCode).digest()
+  return timingSafeEqual(a, b)
 }
 
 function sameOrigin(req: IncomingMessage): boolean {
@@ -204,7 +265,7 @@ function sameOrigin(req: IncomingMessage): boolean {
   if (site && site !== 'same-origin') return false
   const origin = req.headers.origin
   if (!origin) return true // non-browser client; still rate limited
-  const host = (cfg.trustProxy && (req.headers['x-forwarded-host'] as string | undefined)) || req.headers.host
+  const host = req.headers.host
   try {
     return new URL(origin).host === host
   } catch {
@@ -212,7 +273,7 @@ function sameOrigin(req: IncomingMessage): boolean {
   }
 }
 
-async function readId(req: IncomingMessage): Promise<string> {
+async function readBody(req: IncomingMessage): Promise<{ id: string; code: unknown }> {
   if (!(req.headers['content-type'] ?? '').toLowerCase().startsWith('application/json')) throw new HttpError(415, 'Expected application/json.')
   let body = ''
   if (!req.readableEnded) {
@@ -221,26 +282,22 @@ async function readId(req: IncomingMessage): Promise<string> {
       if (body.length > 1024) throw new HttpError(413, 'Request too large.')
     }
   }
-  let id: unknown
-  // Vercel's request helpers may already have parsed the body
-  const parsed = (req as IncomingMessage & { body?: unknown }).body
-  if (!body && parsed && typeof parsed === 'object') {
-    id = (parsed as { id?: unknown }).id
-  } else {
-    try {
-      id = (JSON.parse(body) as { id?: unknown }).id
-    } catch {
-      throw new HttpError(400, 'Invalid JSON.')
-    }
+  let parsed: { id?: unknown; code?: unknown }
+  try {
+    parsed = JSON.parse(body) as { id?: unknown; code?: unknown }
+  } catch {
+    throw new HttpError(400, 'Invalid JSON.')
   }
+  if (!parsed || typeof parsed !== 'object') throw new HttpError(400, 'Invalid JSON.')
+  const { id, code } = parsed
   if (typeof id !== 'string' || !ID_RE.test(id)) throw new HttpError(400, 'Invalid YouTube video id.')
-  return id
+  return { id, code }
 }
 
 function mapYtdlpError(stderr: string): HttpError {
   const s = stderr.toLowerCase()
   if (s.includes('not a bot') || s.includes('sign in to confirm you')) {
-    return new HttpError(503, 'YouTube is blocking this server right now (bot check). Try again later, or upload the audio file instead.')
+    return new HttpError(503, 'YouTube is blocking this server’s network (bot check), so it can’t convert here. Upload the audio file instead. Site owner: run Keysong from a home connection or add proxies (see README).')
   }
   if (s.includes('age') && s.includes('confirm')) return new HttpError(403, 'This video is age-restricted and cannot be analysed.')
   if (s.includes('members') && s.includes('only')) return new HttpError(403, 'This video is for channel members only.')
@@ -254,6 +311,7 @@ function mapYtdlpError(stderr: string): HttpError {
 // ---------------- streaming ----------------
 
 const INFO_TAG = 'KEYSONG_INFO '
+const pick = (...keys: string[]) => Object.fromEntries(keys.filter((k) => env[k]).map((k) => [k, env[k]!]))
 let running = 0
 
 function kill(p: ChildProcess) {
@@ -262,9 +320,9 @@ function kill(p: ChildProcess) {
 
 /** Resolves 'retry' (without responding) if the attempt failed in a way another route might not. */
 async function streamAudio(id: string, res: ServerResponse, proxy: string | undefined, canRetry: boolean): Promise<'done' | 'retry'> {
-  const [bin, cookies] = await Promise.all([resolveYtdlp(), resolveCookies()])
+  const [bin, cookies, home] = await Promise.all([resolveYtdlp(), resolveCookies(), dataDir()])
   const args = [
-    '--no-config', '--no-playlist', '--no-warnings', '--no-progress', '--no-cache-dir', '--no-part',
+    '--no-config', '--no-plugin-dirs', '--no-playlist', '--no-warnings', '--no-progress', '--no-cache-dir', '--no-part',
     '--socket-timeout', '20',
     '--js-runtimes', `node:${process.execPath}`,
     '--match-filters', `duration<=${MAX_SECONDS} & duration>=${MIN_SECONDS} & !is_live`,
@@ -275,13 +333,17 @@ async function streamAudio(id: string, res: ServerResponse, proxy: string | unde
     '-o', '-',
   ]
   if (cookies) args.push('--cookies', cookies)
+  else if (cfg.cookiesFromBrowser) args.push('--cookies-from-browser', cfg.cookiesFromBrowser)
   if (proxy) args.push('--proxy', proxy)
   args.push(`https://www.youtube.com/watch?v=${id}`)
 
   const yt = spawn(bin, args, {
     stdio: ['ignore', 'pipe', 'pipe'],
     shell: false,
-    env: { PATH: env.PATH ?? '/usr/bin:/bin', HOME: tmpdir(), TMPDIR: tmpdir(), LANG: 'C.UTF-8' },
+    // browser cookies are found via the real HOME (and the desktop keyring for Chrome); otherwise a private HOME
+    env: cfg.cookiesFromBrowser
+      ? { PATH: env.PATH ?? '/usr/bin:/bin', HOME: homedir(), TMPDIR: tmpdir(), LANG: 'C.UTF-8', ...pick('DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'DISPLAY') }
+      : { PATH: env.PATH ?? '/usr/bin:/bin', HOME: home, TMPDIR: tmpdir(), LANG: 'C.UTF-8' },
   })
   running++
   const t0 = Date.now()
@@ -405,22 +467,26 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   res.setHeader('X-Content-Type-Options', 'nosniff')
   try {
     if (req.method === 'GET' || req.method === 'HEAD') {
-      return sendJson(res, 200, { ok: true, youtube: await youtubeAvailable() })
+      return sendJson(res, 200, { ok: true, youtube: await youtubeAvailable(), locked: !!cfg.accessCode })
     }
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'GET, POST')
       return sendJson(res, 405, { error: 'Method not allowed.' })
     }
     if (!sameOrigin(req)) return sendJson(res, 403, { error: 'Cross-origin requests are not allowed.' })
-    const id = await readId(req)
+    const { id, code } = await readBody(req)
+    // counted before the code check, so guessing the code is rate limited too
     if (rateLimited(clientIp(req))) {
       res.setHeader('Retry-After', String(cfg.rateLimitWindowMs / 1000))
       return sendJson(res, 429, { error: 'Too many requests. Please wait a few minutes.' })
     }
+    if (!codeOk(code)) return sendJson(res, 401, { error: 'Wrong or missing access code.', locked: true })
     if (running >= cfg.maxConcurrent) return sendJson(res, 429, { error: 'The server is busy. Try again in a moment.' })
+    if (globalLimited()) return sendJson(res, 429, { error: 'This server has reached its hourly conversion limit. Try again later.' })
     const tries = routes()
     for (let i = 0; i < tries.length; i++) {
       if (res.destroyed) return
+      if (i > 0) await new Promise((r) => setTimeout(r, 1500))
       if ((await streamAudio(id, res, tries[i], i + 1 < tries.length)) === 'done') return
     }
   } catch (e) {

@@ -10,10 +10,9 @@ interface Props {
   onStatus: (s: Status) => void
   onPlayback: (p: Playback | null) => void
   onTitle: (t: string) => void
-  onAudio: (a: Blob | null) => void
 }
 
-export function FileSource({ analyzer, onResult, onStatus, onPlayback, onTitle, onAudio }: Props) {
+export function FileSource({ analyzer, onResult, onStatus, onPlayback, onTitle }: Props) {
   const [url, setUrl] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -53,7 +52,6 @@ export function FileSource({ analyzer, onResult, onStatus, onPlayback, onTitle, 
       setName(file.name)
       onTitle(file.name.replace(/\.[^.]+$/, '').slice(0, 200))
       setUrl(URL.createObjectURL(file))
-      onAudio(file)
       onStatus({ kind: 'busy', stage: 'Decoding audio', frac: 0 })
       try {
         const decoded = await decodeFile(file)
@@ -70,7 +68,7 @@ export function FileSource({ analyzer, onResult, onStatus, onPlayback, onTitle, 
         setError(e instanceof Error ? e.message : 'Analysis failed.')
       }
     },
-    [analyzer, onResult, onStatus, onTitle, onAudio],
+    [analyzer, onResult, onStatus, onTitle],
   )
 
   const onDrop = (e: DragEvent) => {

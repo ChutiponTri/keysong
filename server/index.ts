@@ -1,19 +1,21 @@
 /**
- * Self-hosted Keysong server (Docker / VPS): serves the built app from dist/
- * and mounts the same /api/youtube handler that runs as a Vercel Function.
+ * Self-hosted Keysong server (home machine behind Cloudflare Tunnel, or any Node host): serves the built app from dist/
+ * and mounts the /api/youtube handler (server/youtube.ts).
  * Stateless, zero npm dependencies.
  *
- * Run: node server/index.ts   (Node ≥ 24; needs yt-dlp on PATH or YTDLP_PATH)
+ * Run: npm run home   (then `npm run tunnel` for a public https URL)
  */
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { extname, join, normalize, resolve, sep } from 'node:path'
-import youtube from '../api/youtube.ts'
+import youtube from './youtube.ts'
 import { SECURITY_HEADERS } from '../security.config.ts'
 
 const PORT = Number.parseInt(process.env.PORT ?? '8787', 10)
-const HOST = process.env.HOST ?? '0.0.0.0'
+// localhost only: cloudflared connects locally, and nothing on the LAN/internet can reach the
+// server directly (which also makes trusting Cloudflare's client-IP header safe)
+const HOST = process.env.HOST ?? '127.0.0.1'
 const STATIC_DIR = resolve(process.env.STATIC_DIR ?? 'dist')
 
 const MIME: Record<string, string> = {
@@ -77,6 +79,11 @@ const server = createServer((req, res) => {
 server.headersTimeout = 15_000
 server.requestTimeout = 180_000
 server.keepAliveTimeout = 5_000
+const loopback = HOST === '127.0.0.1' || HOST === '::1' || HOST === 'localhost'
+if (process.env.TRUST_PROXY === '1' && !loopback) {
+  console.warn('[security] TRUST_PROXY=1 while listening on a non-local address: client IPs can be spoofed. Use HOST=127.0.0.1 with a tunnel.')
+}
+if (!process.env.ACCESS_CODE) console.warn('[security] no ACCESS_CODE set: anyone with the tunnel URL can convert videos.')
 server.listen(PORT, HOST, () => console.log(`Keysong listening on http://${HOST}:${PORT}`))
 
 const shutdown = () => {

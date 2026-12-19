@@ -22,7 +22,6 @@ export default function App() {
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
   const [playback, setPlayback] = useState<Playback | null>(null)
   const [title, setTitle] = useState('')
-  const [audio, setAudio] = useState<Blob | null>(null)
   const [options, setOptions] = useState<ViewOptions>({ transpose: 0, simplify: false, spelling: 'auto' })
   const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({ youtube: null, file: null })
 
@@ -39,7 +38,6 @@ export default function App() {
     setLive(false)
     setStatus({ kind: 'idle' })
     setTitle('')
-    setAudio(null)
   }
 
   const onTabKey = (e: React.KeyboardEvent) => {
@@ -54,7 +52,6 @@ export default function App() {
     onStatus: setStatus,
     onPlayback: setPlayback,
     onTitle: setTitle,
-    onAudio: setAudio,
   }
 
   return (
@@ -66,10 +63,10 @@ export default function App() {
           </span>
           <div>
             <h1>Keysong</h1>
-            <p className="tagline">Key, chords &amp; lyrics from a YouTube link or an MP3</p>
+            <p className="tagline">Key &amp; chord detection from a YouTube link or an MP3</p>
           </div>
         </div>
-        <span className="badge" title="Audio files are analysed and transcribed on your device. No database, no accounts, no tracking.">
+        <span className="badge" title="Audio files are analysed on your device. No database, no accounts, no tracking. Lyrics are looked up on LRCLIB by song title.">
           🔒 Private · no tracking
         </span>
       </header>
@@ -117,7 +114,7 @@ export default function App() {
         </div>
 
         {result ? (
-          <Results result={result} live={live} title={title} playback={playback} options={options} onOptions={setOptions} audio={audio} />
+          <Results result={result} live={live} title={title} playback={playback} options={options} onOptions={setOptions} />
         ) : (
           status.kind !== 'busy' && (
             <section className="howto">
@@ -131,18 +128,14 @@ export default function App() {
                   <li>
                     <b>MP3 / audio file:</b> drop it in. Decoding and analysis take a few seconds and happen on your device.
                   </li>
-                  <li>
-                    <b>Lyrics:</b> open <i>Lyrics + chords</i> and press <i>Transcribe lyrics</i>. Speech recognition runs on your
-                    device and places every chord over the word where it changes.
-                  </li>
                 </ol>
               </div>
               <div>
                 <h2>Under the hood</h2>
                 <p className="muted">
                   Tuning estimation → harmonic note transcription (NNLS chroma) → beat tracking → beat-synchronous chord
-                  recognition with an HMM → key detection from pitch profiles <i>and</i> chord function. Lyrics are transcribed
-                  with Whisper (word-level timing) and the chords are placed over the words. It runs in a background
+                  recognition with an HMM → key detection from pitch profiles <i>and</i> chord function. Time-synced lyrics
+                  from LRCLIB get the chords placed over the words. It runs in a background
                   worker in your browser. Files are never uploaded; for YouTube links the server only fetches the audio. There is
                   no database.
                 </p>

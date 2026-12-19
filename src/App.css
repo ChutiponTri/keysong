@@ -667,32 +667,7 @@
   color: var(--accent);
 }
 
-/* ---------- lyrics source / transcription ---------- */
-.seg-control {
-  display: inline-flex;
-  gap: 4px;
-  padding: 3px;
-  margin-bottom: 12px;
-  background: var(--bg-2);
-  border-radius: 10px;
-  max-width: 100%;
-}
-.seg-control button {
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  padding: 6px 12px;
-  border-radius: 8px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.seg-control button.active {
-  background: var(--card-2);
-  color: var(--text);
-}
-.progress.small {
-  margin: 4px 0 10px;
-}
+/* ---------- misc ---------- */
 .note-actions {
   margin-top: 8px;
 }
@@ -753,7 +728,6 @@
   .btn,
   .tab,
   .chip,
-  .seg-control button,
   select {
     min-height: 40px;
   }
@@ -856,21 +830,7 @@
   .lyrics-panel {
     padding: 12px 10px;
   }
-  .seg-control {
-    display: flex;
-  }
-  .seg-control button {
-    flex: 1;
-    padding: 6px 6px;
-  }
-  .lyrics-bar .select {
-    flex: 1 1 140px;
-  }
-  .lyrics-bar .select select {
-    flex: 1;
-    min-width: 0;
-  }
-  .lyrics {
+      .lyrics {
     max-height: 70vh;
     max-height: 70svh;
     padding-bottom: 30vh;
@@ -924,8 +884,20 @@
   .dl-mp3 {
     flex-direction: column;
   }
-  .seg-control button {
-    font-size: 0.85rem;
-    white-space: normal;
   }
+
+.code-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+.code-row input {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
 }

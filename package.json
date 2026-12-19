@@ -5,18 +5,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/gen-headers.ts && tsc -b && vite build",
+    "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "node tests/run.ts",
-    "headers": "node scripts/gen-headers.ts",
     "server": "node server/index.ts",
     "start": "npm run build && node server/index.ts",
-    "test:real": "node tests/real-keys.ts"
+    "test:real": "node tests/real-keys.ts",
+    "home": "npm run build && TRUST_PROXY=1 YTDLP_AUTO_DOWNLOAD=1 node server/index.ts",
+    "tunnel": "sh -c 'if [ -n \"$TUNNEL_TOKEN\" ]; then exec cloudflared tunnel --no-autoupdate run --token \"$TUNNEL_TOKEN\"; else exec cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8787; fi'"
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",
-    "@huggingface/transformers": "^4.3.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

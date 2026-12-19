@@ -4,28 +4,16 @@ Detects the **key**, **chords** (with a bar-by-bar chord sheet), **tempo** and *
 **YouTube link** or an **MP3 / audio file**. No database, no accounts, no tracking.
 
 - **Audio files** are decoded and analysed entirely in the browser (Web Worker). They are never uploaded.
-- **YouTube links** (works like a converter site): a tiny serverless function (`api/youtube.ts`, zero npm dependencies) uses **yt-dlp**
+- **YouTube links** (works like a converter site): a small Node server (`server/`, zero npm dependencies) running on your own
+  computer uses **yt-dlp**
   to stream the audio track (AAC/M4A, ~4 MB) to the browser, which analyses it exactly like a file and offers it as an
   **MP3 download** (encoded in the browser with LAME, 128/192/320 kbps) or as the original `.m4a`. A typical 4-minute song is
-  ready in **~10 s**. The same function runs on **Vercel** or inside the Docker/Node server.
-- **Lyrics are transcribed from the audio** with Whisper (speech recognition, in the browser) with **word-level timing**, so each chord
-  sits over the word where it changes.
-
-Why Vite and not Next.js: this is a client-side audio tool. Vercel runs a Vite site plus `api/` functions natively, so Next.js
-would add a framework (and make the strict CSP harder) with no benefit.
+  ready in **~10 s**. A Cloudflare Tunnel makes it reachable from your phone anywhere (see *Run at home*).
 
 ## Features
 
 - **Audio files** (MP3, WAV, M4A, OGG, FLAC, … up to 20 min): decoded locally and analysed in about 1 s per 4 minutes of audio.
-- **Lyrics + chords from the audio**: press *Transcribe lyrics*. Whisper (`onnx-community/whisper-*_timestamped`, int8, via
-  transformers.js + a self-hosted ONNX Runtime WASM build) runs in a worker on your device. The audio is cut into ≤30 s pieces at
-  quiet moments, the language is auto-detected (or chosen: Thai, English, Chinese, Japanese, Korean, …), and every word comes back
-  with its timestamp. Thai/Chinese/Japanese get per-syllable timings and are split into words with `Intl.Segmenter`. Each chord
-  change is placed on the word being sung at that moment; chords between lines get chord-only rows. Whisper's usual artefacts
-  (`[Music]`, decoder loops like "คุณ คุณ คุณ…", "thanks for watching") are filtered out. Models: Fast 41 MB, Balanced 77 MB,
-  Accurate 249 MB, downloaded once from the Hugging Face Hub and cached by the browser (auto-runs on later visits). A 4-minute song
-  takes ~1–2 min on a laptop. The words can be wrong (it's speech recognition on music) but their timing follows the singing.
-- **Online lyrics (optional)**: time-synced lyrics from [LRCLIB](https://lrclib.net) (free, open lyrics database) with the detected chords
+- **Lyrics + chords**: time-synced lyrics from [LRCLIB](https://lrclib.net) (free, open lyrics database) with the detected chords
   placed over the words, the current line highlighted and auto-scrolled, click a line to seek, timing nudge (±0.5 s or "next line
   starts now") for videos with intros, and a picker or search box when the wrong version is matched. Only the cleaned song title
   (from the video title or file name) is sent to LRCLIB, with no cookies or referrer. Included in the `.txt` export.
@@ -67,104 +55,109 @@ agreement (differences at chord boundaries).
 
 
 
-## Develop / run
+## Run at home (Cloudflare Tunnel)
 
-Requirements: Node ≥ 24; for YouTube locally also [yt-dlp](https://github.com/yt-dlp/yt-dlp) on `PATH` (or `YTDLP_PATH`).
-
-```sh
-npm install
-npm run server   # API on :8787 (terminal 1)
-npm run dev      # app on http://localhost:5173, /api is proxied to :8787 (terminal 2)
-
-npm start        # production: build, then serve app + API on :8787
-```
-
-## Deploy
-
-### Vercel (recommended)
-
-Import the repo in Vercel (or run `npx vercel`). `vercel.json` already sets the Vite build, the security headers and the
-`api/youtube.ts` function (120 s max, 1 GB). There is nothing else to install: on a cold start the function downloads the official
-yt-dlp release binary to `/tmp` and verifies it against the release's SHA-256 checksums (pin with `YTDLP_VERSION` /
-`YTDLP_SHA256`). Warm instances reuse it.
-
-Recommended on Vercel: add a **Firewall rate-limit rule** for `POST /api/youtube` (the built-in limiter is per instance), and
-set `YTDLP_PROXY` and/or `YTDLP_COOKIES_BASE64`, because YouTube bot-checks Vercel's IPs (see *YouTube bot checks* below).
-
-### Docker / any Node host
+Keysong runs on your own computer: home IPs pass YouTube's bot check, while cloud servers are blocked (see below). A Cloudflare
+Tunnel gives it a public HTTPS address without opening any port on your router. Needs Node ≥ 24 (Linux, or set `YTDLP_PATH`) and
+[`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).
 
 ```sh
-docker build -t keysong .            # Node + checksum-verified yt-dlp release (no ffmpeg needed)
-docker run -p 8080:8080 keysong      # app + API on :8080
+npm install                         # once
+ACCESS_CODE='pick-a-passphrase' npm run home   # terminal 1: build, verify/update yt-dlp, serve on 127.0.0.1:8787
+npm run tunnel                      # terminal 2: prints a https://….trycloudflare.com URL to open on your phone
 ```
 
-Without Docker: `npm start` (needs yt-dlp). Static hosting only (Netlify, GitHub Pages…): `npm run build` and upload `dist/`.
-File analysis works everywhere, and the YouTube tab detects the missing API and points users to file upload.
+- The quick-tunnel URL changes on every start. For a permanent address on your own domain: Cloudflare dashboard → Zero Trust →
+  Networks → Tunnels → create a tunnel, add a public hostname pointing to `http://127.0.0.1:8787`, copy its token, then run
+  `TUNNEL_TOKEN=<token> npm run tunnel`. You can also put **Cloudflare Access** (Zero Trust → Access → Applications, free for
+  small teams) in front of that hostname, so only listed e-mail addresses can open the site at all.
+- The computer has to be on (and awake) while you use the site. `Ctrl+C` in both terminals stops it.
+- Restarting `npm run home` checks for a new yt-dlp release, which keeps up with YouTube's changes.
 
-### Environment variables
+Development: `npm run server` (API on :8787) and `npm run dev` (app on http://localhost:5173, `/api` proxied).
+
+### Settings (environment variables)
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `YTDLP_PATH` | (auto) | yt-dlp binary. Unset on Vercel → auto-download; elsewhere → `yt-dlp` on `PATH` |
-| `YTDLP_AUTO_DOWNLOAD` | `0` | `1` = use the Vercel-style download-to-/tmp anywhere (Linux) |
-| `YTDLP_VERSION` / `YTDLP_SHA256` | `latest` / from release | pin the downloaded release / its checksum |
-| `YTDLP_COOKIES` / `YTDLP_COOKIES_BASE64` | none | Netscape cookies file path / its base64 content (for Vercel env vars). Helps with bot checks |
-| `YTDLP_PROXY` | none | outbound proxy for yt-dlp, or a **comma-separated pool** (`http://…`, `socks5://…`): requests rotate through it and a blocked attempt is retried via the next proxy (max 3 tries) |
-| `YTDLP_DIRECT_FIRST` | `0` | `1` = try the server's own IP first, proxies only as fallback |
-| `RATE_LIMIT_MAX` | `15` | YouTube requests per IP per 10 minutes (per instance) |
-| `MAX_CONCURRENT` | `4` | simultaneous downloads per instance |
+| `ACCESS_CODE` | none | **Recommended.** Passphrase required for YouTube conversions (asked once in the app, remembered on that device). Without it, anyone with the URL can use your connection |
+| `GLOBAL_LIMIT_PER_HOUR` | `60` | conversions per hour for the whole server: protects your home IP from being flagged by YouTube |
+| `RATE_LIMIT_MAX` | `15` | conversions (and access-code attempts) per visitor IP per 10 minutes |
+| `MAX_CONCURRENT` | `4` | simultaneous downloads |
+| `YTDLP_COOKIES_FROM_BROWSER` | none | `firefox`, `chrome`, …: use the YouTube login of a browser on this computer. Strongest fix if YouTube starts bot-checking your home IP. Prefer a separate browser profile with a spare Google account |
+| `YTDLP_COOKIES` / `YTDLP_COOKIES_BASE64` | none | Netscape cookies file path / its base64 content |
+| `YTDLP_PROXY` | none | outbound proxy, or a **comma-separated pool** (`http://…`, `socks5://…`): rotated, blocked attempts retried via the next |
+| `YTDLP_DIRECT_FIRST` | `0` | `1` = try your own IP first, proxies only as fallback |
+| `YTDLP_PATH` | (auto) | use this yt-dlp binary instead of the auto-managed one |
+| `YTDLP_VERSION` / `YTDLP_SHA256` | `latest` / from release | pin the auto-managed release / its checksum |
+| `KEYSONG_DATA_DIR` | `~/.cache/keysong` | private directory (mode 700) for the yt-dlp binary and cookies |
+| `TUNNEL_TOKEN` | none | named Cloudflare Tunnel token for `npm run tunnel` (permanent hostname) |
+| `HOST` / `PORT` | `127.0.0.1` / `8787` | listen address. Keep `127.0.0.1` with a tunnel |
 | `JOB_TIMEOUT_MS` | `120000` | hard limit per request |
-| `TRUST_PROXY` | `0` (`1` on Vercel) | use `X-Forwarded-For` for rate limiting; set `1` behind a load balancer |
-| `PORT` / `HOST` | `8787` / `0.0.0.0` | self-hosted server only |
 
-**Operational notes:** YouTube changes often, so keep yt-dlp current (rebuild the image).
+`npm run home` sets `TRUST_PROXY=1` (rate limits use Cloudflare's `CF-Connecting-IP`) and `YTDLP_AUTO_DOWNLOAD=1`.
 
-### YouTube bot checks ("YouTube is blocking this server")
+### YouTube bot checks ("YouTube is blocking this server") and how y2mate gets around them
 
-YouTube answers requests from most **datacenter IPs** (Vercel, AWS, cheap VPSs) with "Sign in to confirm you're not a bot",
-whatever the client. The same code works from a home connection. Converter sites such as y2mate get around this with large pools
-of proxies. Options, from most to least effective:
+YouTube decides by **IP address**. Requests from datacenter networks (Vercel, AWS, Google Cloud, most VPSs) get
+"Sign in to confirm you're not a bot", whatever the code does. The same code works from a home connection (tested). No code
+change can fix a blocked IP.
 
-1. **Residential/rotating proxy**: `YTDLP_PROXY=http://user:pass@proxy1:port,http://user:pass@proxy2:port` (paid services; the
-   pool is rotated and failed attempts retried automatically).
-2. **Run the server on a home machine** (`docker run -p 8080:8080 keysong`) and reach it from your phone through e.g. a
-   Cloudflare Tunnel or Tailscale. Home IPs are rarely challenged.
-3. **Cookies** from a (throwaway) logged-in YouTube account: `YTDLP_COOKIES` / `YTDLP_COOKIES_BASE64` (Netscape format).
+**How y2mate and similar converters do it:** their software is basically yt-dlp too. The difference is infrastructure, paid for by
+heavy advertising:
+
+- **Large rotating proxy pools**, often *residential* proxies (traffic exits through real home connections, which YouTube trusts).
+  When an IP gets flagged it is dropped and replaced.
+- **Many logged-in YouTube accounts** whose cookies are rotated, plus PO tokens ("proof of origin") generated with a headless browser.
+- Dozens of download servers in many countries, and caching of popular videos.
+
+Free shortcuts (public Invidious/Piped/cobalt servers) no longer work: as of December 2026 they are blocked themselves, have their
+API turned off, or need an API key.
+
+**Ways to make Keysong always convert, best first:**
+
+1. **Run it at home and open it from anywhere** (free, what this project does): see *Run at home*. Even home IPs get the check
+   occasionally under heavy use, so keep the hourly limit and access code; failed attempts are retried once automatically.
+2. **Cookies from your own browser** if your home IP starts getting checked too: `YTDLP_COOKIES_FROM_BROWSER=firefox`.
+3. **Residential/rotating proxies** (paid), like y2mate: `YTDLP_PROXY=http://user:pass@p1:port,http://user:pass@p2:port`. The pool is
+   rotated and blocked attempts are retried through the next proxy.
+4. **A cookies file** from a throwaway logged-in YouTube account: `YTDLP_COOKIES` / `YTDLP_COOKIES_BASE64` (Netscape format).
+   YouTube may flag the account after heavy use.
 
 When the check still hits, the app says so and offers a one-tap switch to file upload.
-Downloading from YouTube is against YouTube's Terms of Service, so run this for personal use and respect copyright.
 
 ## Security
 
-- **No DB, no cookies, no analytics.** Audio files never leave the device; the browser only ever talks to its own origin.
-- Strict **Content-Security-Policy** (single source: `security.config.ts`):
-  - production builds get it as a `<meta>` tag;
-  - `public/_headers` (Netlify/Cloudflare) and `vercel.json` add it as a header, plus `frame-ancestors 'none'`,
-    `X-Frame-Options`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`, COOP/CORP and HSTS
-    (regenerated by `npm run headers`, which also runs on build).
-  - The only third-party origins: YouTube's player API script, the embed frame, thumbnails, `connect-src https://lrclib.net`
-    for online lyrics, and the Hugging Face Hub (`huggingface.co`, `*.hf.co`) for speech-model downloads. `'wasm-unsafe-eval'`
-    allows the self-hosted ONNX Runtime to compile WebAssembly (no JavaScript `eval`). Lyrics are validated (types, size caps) and rendered as text.
-- YouTube input is parsed with `URL` plus a host allowlist, and only an 11-character video id is ever used.
-  `javascript:`/other schemes, credentials, ports and foreign hosts are rejected.
-- The worker validates every message (types, sample-rate range, length caps, NaN/Inf scrubbing). File size (250 MB) and
-  duration (20 min) are capped.
-- **Server:** the API accepts only a JSON `{ "id": "<11-char id>" }` (regex-validated; the YouTube URL is built server-side).
-  yt-dlp is spawned with an argument array (no shell), `--no-config` and a minimal environment (no secrets passed), so options
-  can't be injected. The auto-downloaded binary is SHA-256 verified. There are hard
-  caps on duration (20 min, also enforced in yt-dlp's `--match-filters`), download size (40 MB), job time and
-  concurrency, plus per-IP rate limiting, a 1 KB body limit, same-origin `Origin` enforcement, and `Content-Type` checks.
-  Clients that disconnect cancel the job (processes are killed). Raw tool errors are logged server-side and mapped to fixed
-  user messages. Static file serving guards against path traversal and dotfiles, and every response carries the security headers.
-  The container runs as an unprivileged user.
-- No `innerHTML` / `eval`; everything is rendered as text by React. Download filenames are sanitised.
-- Runtime dependencies: `react`, `react-dom`, `@huggingface/transformers` (lyrics worker) and `@breezystack/lamejs` (MP3 worker),
-  all bundled. The ONNX Runtime `.wasm` is served from the site itself.
+Running a public URL from home means strangers could reach your computer, so the server is locked down:
+
+- **Not reachable from your network or the internet directly.** It listens on `127.0.0.1` only, so only `cloudflared` on the same
+  computer can connect, and no router port is opened. A tunnel URL exposes just this app, nothing else on the machine.
+- **Access code** (`ACCESS_CODE`): conversions need the passphrase. It is compared in constant time, and wrong guesses count
+  against the per-IP rate limit (15 per 10 min by default).
+- **Rate limits that can't be dodged:** per visitor IP using Cloudflare's `CF-Connecting-IP` (set by Cloudflare's edge, unlike
+  `X-Forwarded-For` which the visitor controls), plus a server-wide hourly cap and a concurrency cap. These protect your bandwidth
+  and your home IP's reputation with YouTube.
+- **yt-dlp binary integrity:** kept in a private directory (`~/.cache/keysong`, mode 700, owner checked), never in shared `/tmp`.
+  It is checked against the release's SHA-256 list at every start and re-downloaded if it doesn't match.
+- **No command injection:** the API accepts only JSON `{ "id": "<11 chars>", "code"? }` (regex-validated; the YouTube URL is built
+  on the server). yt-dlp is started with an argument array (no shell), `--no-config --no-plugin-dirs`, a private `HOME` and a
+  minimal environment, so it can't pick up options, plugins or secrets. Caps on duration (20 min), download size (40 MB), job
+  time, a 1 KB body limit, `Content-Type` checks, and same-origin `Origin` enforcement. Disconnects kill the download.
+  Raw tool errors are only logged, users see fixed messages.
+- **Static files:** path traversal and dotfiles are refused, and only `GET`/`HEAD` are allowed.
+- **Browser side:** strict Content-Security-Policy (from `security.config.ts`, sent as a header by the server and as a `<meta>` tag)
+  with `frame-ancestors 'none'`, `X-Frame-Options`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`, COOP/CORP and HSTS.
+  The only third-party origins are YouTube's player script, embed and thumbnails, and LRCLIB for lyrics. No `innerHTML`/`eval`,
+  everything is rendered as text by React, download filenames are sanitised. Audio files you upload never leave the device.
+- **No database, no accounts, no analytics.** Runtime dependencies: `react`, `react-dom`, `@breezystack/lamejs`. `npm audit`: 0
+  known vulnerabilities.
+
+What stays your responsibility: keep the OS and Node updated, set an `ACCESS_CODE` (or Cloudflare Access), and only share the
+URL with people you trust. The server runs with your user's permissions. For extra isolation, run it under a separate Linux user.
 
 ## Limitations
 
-- YouTube mode needs the server (it can't run on static hosting) and depends on yt-dlp keeping up with YouTube.
+- YouTube mode needs the home server running and depends on yt-dlp keeping up with YouTube.
 - Live streams and videos longer than 20 minutes are rejected.
 - Time signature detection covers 4/4 and 3/4.
-- Lyrics transcription is speech recognition on a full mix: expect wrong words (especially with the Fast model and non-English
-  songs). The timing, and so the chord positions, is much more reliable than the words. Phones with little memory should use Fast.
+- On cloud hosting YouTube needs proxies or cookies; see *YouTube bot checks*.
