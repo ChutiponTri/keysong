@@ -124,7 +124,9 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
     onStatus({ kind: 'busy', stage: 'Fetching audio from YouTube', frac: 0 })
     const live = () => !ac.signal.aborted
     try {
-      const audio = await fetchYouTubeAudio(id, locked ? code.trim() : '', (f) => live() && onStatus({ kind: 'busy', stage: 'Downloading audio', frac: 0.05 + 0.45 * f }), ac.signal)
+      const progress = (stage: string) => (f: number) => live() && onStatus({ kind: 'busy', stage, frac: 0.05 + 0.45 * f })
+      if (locked) saveCode(code.trim())
+      const audio = await fetchYouTubeAudio(id, locked ? code.trim() : '', progress('Downloading audio'), ac.signal)
       if (!live()) return
       // keep a copy: decoding detaches the buffer
       const got: Fetched = { id, blob: new Blob([audio.bytes], { type: audio.mime }), title: audio.title, duration: audio.duration }
@@ -138,7 +140,6 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
       if (!live()) return
       const { result } = await analyzer.analyze(decoded.samples, decoded.sampleRate, (stage, frac) => live() && onStatus({ kind: 'busy', stage, frac: 0.55 + 0.45 * frac }))
       if (!live()) return
-      if (locked) saveCode(code.trim())
       sessionCache.set(id, { result, audio: got })
       if (sessionCache.size > 8) sessionCache.delete(sessionCache.keys().next().value!)
       onResult(result, false)
@@ -146,13 +147,10 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
     } catch (err) {
       if (ac.signal.aborted) return
       onStatus({ kind: 'idle' })
-      if (err instanceof AccessCodeError) {
-        setLocked(true)
-        saveCode('')
-      } else if (locked) saveCode(code.trim())
+      if (err instanceof AccessCodeError) saveCode('')
       const msg = err instanceof Error ? err.message : 'Analysis failed.'
       setError(msg)
-      setBlocked(/blocking|bot check|could not fetch/i.test(msg))
+      setBlocked(/blocking|bot check|busy or unavailable|could not set up|could not decode/i.test(msg))
     } finally {
       if (jobRef.current === ac) {
         jobRef.current = null
@@ -215,8 +213,8 @@ export function YouTubeSource({ analyzer, onResult, onStatus, onPlayback, onTitl
       )}
       {server === 'missing' && (
         <p className="note warn">
-          YouTube analysis needs the Keysong server, which isn’t running here (static hosting). Upload an MP3 instead, or
-          run the server: see the README.
+          YouTube conversion needs the Keysong server, which isn’t running here. Upload an MP3 instead, or start it with
+          <code> npm run home</code> (see the README).
         </p>
       )}
       {error && (

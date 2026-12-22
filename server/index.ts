@@ -9,7 +9,7 @@ import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { extname, join, normalize, resolve, sep } from 'node:path'
-import youtube from './youtube.ts'
+import youtube, { prepareYtdlp } from './youtube.ts'
 import { SECURITY_HEADERS } from '../security.config.ts'
 
 const PORT = Number.parseInt(process.env.PORT ?? '8787', 10)
@@ -85,6 +85,7 @@ if (process.env.TRUST_PROXY === '1' && !loopback) {
 }
 if (!process.env.ACCESS_CODE) console.warn('[security] no ACCESS_CODE set: anyone with the tunnel URL can convert videos.')
 server.listen(PORT, HOST, () => console.log(`Keysong listening on http://${HOST}:${PORT}`))
+prepareYtdlp()
 
 const shutdown = () => {
   server.close(() => process.exit(0))

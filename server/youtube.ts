@@ -16,6 +16,9 @@
  * against the release's SHA2-256SUMS at every start (which also updates it), and
  * never run from a shared location like /tmp; else `yt-dlp` on PATH.
  *
+ * Fallback: if yt-dlp is blocked or unavailable, COBALT_INSTANCES (public or your own
+ * cobalt API servers) are asked for the audio, which is streamed on (see streamViaCobalt).
+ *
  * Security: strict id validation (the URL is built here), argv-only spawn with
  * --no-config/--no-plugin-dirs and a minimal environment, same-origin enforcement,
  * optional access code, per-IP (Cloudflare's CF-Connecting-IP when TRUST_PROXY=1)
@@ -54,6 +57,12 @@ const cfg = {
     .map((p) => p.trim())
     .filter((p) => /^(https?|socks5h?|socks4a?):\/\/\S+$/i.test(p)),
   directFirst: env.YTDLP_DIRECT_FIRST === '1',
+  // last-resort fallback when yt-dlp is blocked: public (or your own) cobalt API instances, called from this server
+  cobalt: (env.COBALT_INSTANCES ?? 'https://api.cobalt.liubquanti.click,https://rue-cobalt.xenon.zone')
+    .split(',')
+    .map((u) => u.trim().replace(/\/+$/, ''))
+    .filter((u) => /^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(u)),
+  cobaltKey: (env.COBALT_API_KEY ?? '').trim(),
   // e.g. "firefox" or "chrome": use the YouTube login of a browser on this machine (strongest fix for bot checks)
   cookiesFromBrowser: /^(firefox|chrome|chromium|brave|edge|opera|vivaldi|safari)(:[^\s]{1,200})?$/i.test(env.YTDLP_COOKIES_FROM_BROWSER ?? '')
     ? env.YTDLP_COOKIES_FROM_BROWSER!
@@ -96,8 +105,8 @@ function sendJson(res: ServerResponse, status: number, body: unknown) {
 
 let ytdlpPromise: Promise<string> | null = null
 
-async function fetchBytes(url: string, limit: number): Promise<Buffer> {
-  const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(60_000) })
+async function fetchBytes(url: string, limit: number, timeoutMs = 60_000): Promise<Buffer> {
+  const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) })
   if (!r.ok || !r.body) throw new Error(`download failed (${r.status}) for ${url}`)
   const chunks: Uint8Array[] = []
   let n = 0
@@ -168,7 +177,9 @@ async function downloadYtdlp(): Promise<string> {
     await chmod(dest, 0o700)
     return dest
   }
-  const bin = await fetchBytes(`${base}/${asset}`, 200 * 1024 * 1024)
+  console.log(`[yt-dlp] downloading ${asset} (${version}) from GitHub…`)
+  // ~40 MB: allow slow connections (10 minutes)
+  const bin = await fetchBytes(`${base}/${asset}`, 200 * 1024 * 1024, 600_000)
   if (sha256(bin) !== expected) throw new Error('yt-dlp checksum mismatch')
   const part = `${dest}.${process.pid}.part`
   await writeFile(part, bin, { mode: 0o700, flag: 'w' })
@@ -176,6 +187,15 @@ async function downloadYtdlp(): Promise<string> {
   await writeFile(`${dest}.sha256`, expected + '\n', { mode: 0o600 })
   console.log(`[yt-dlp] installed ${asset} (${version}), verified, in ${dest}`)
   return dest
+}
+
+/** Install/verify yt-dlp right away at startup, so the first conversion doesn't wait for (or fail on) the download. */
+export function prepareYtdlp(): void {
+  if (env.YTDLP_PATH || env.YTDLP_AUTO_DOWNLOAD !== '1') return
+  resolveYtdlp().then(
+    (p) => console.log(`[yt-dlp] ready: ${p}`),
+    (e: unknown) => console.error(`[yt-dlp] setup failed: ${e instanceof Error ? e.message : String(e)}. It will be retried on the next request.`),
+  )
 }
 
 function resolveYtdlp(): Promise<string> {
@@ -318,9 +338,21 @@ function kill(p: ChildProcess) {
   if (p.exitCode === null && !p.killed) p.kill('SIGKILL')
 }
 
-/** Resolves 'retry' (without responding) if the attempt failed in a way another route might not. */
-async function streamAudio(id: string, res: ServerResponse, proxy: string | undefined, canRetry: boolean): Promise<'done' | 'retry'> {
-  const [bin, cookies, home] = await Promise.all([resolveYtdlp(), resolveCookies(), dataDir()])
+/**
+ * Streams the audio and resolves 'done' once a response was sent. If the attempt failed in a
+ * way another route might not (bot check, network) and canRetry is set, resolves the error
+ * instead, without responding.
+ */
+async function streamAudio(id: string, res: ServerResponse, proxy: string | undefined, canRetry: boolean): Promise<'done' | HttpError> {
+  let bin: string, cookies: string | undefined, home: string
+  try {
+    ;[bin, cookies, home] = await Promise.all([resolveYtdlp(), resolveCookies(), dataDir()])
+  } catch (e) {
+    console.error(`[yt-dlp] not available: ${e instanceof Error ? e.message : String(e)}`)
+    const err = new HttpError(503, 'The server could not set up its YouTube downloader (yt-dlp) yet. Try again in a minute.')
+    if (canRetry) return err
+    throw err
+  }
   const args = [
     '--no-config', '--no-plugin-dirs', '--no-playlist', '--no-warnings', '--no-progress', '--no-cache-dir', '--no-part',
     '--socket-timeout', '20',
@@ -429,7 +461,7 @@ async function streamAudio(id: string, res: ServerResponse, proxy: string | unde
     }
   })
 
-  return new Promise<'done' | 'retry'>((resolve) => {
+  return new Promise<'done' | HttpError>((resolve) => {
     yt.on('error', (e: NodeJS.ErrnoException) => {
       console.error(`[yt] spawn failed: ${e.code ?? e.message}`)
       finish()
@@ -451,13 +483,128 @@ async function streamAudio(id: string, res: ServerResponse, proxy: string | unde
         sendJson(res, 400, { error: 'Only videos between 3 seconds and 20 minutes can be analysed (no live streams).' })
       } else {
         console.warn(`[yt] ${id} exit ${code}${proxy ? ' (via proxy)' : ''}: ${stderr.trim().split('\n').pop()?.slice(0, 300)}`)
-        if (canRetry && !res.headersSent && sent === 0 && retryable(stderr)) return resolve('retry')
         const err = mapYtdlpError(stderr)
+        if (canRetry && !res.headersSent && sent === 0 && retryable(stderr)) return resolve(err)
         sendJson(res, err.status, { error: err.message }) // destroys the socket if streaming already started
       }
       resolve('done')
     })
   })
+}
+
+// ---------------- cobalt fallback ----------------
+
+const AUDIO_MIME: Record<string, string> = { webm: 'audio/webm', opus: 'audio/ogg', ogg: 'audio/ogg', m4a: 'audio/mp4', mp4: 'audio/mp4', mp3: 'audio/mpeg' }
+
+/**
+ * Ask cobalt instances (https://github.com/imputnet/cobalt) for the audio and stream it on.
+ * Instances download from YouTube with their own IPs, so this can help when ours is bot-checked.
+ * Only the YouTube URL is sent. The download link must be on the instance itself (no fetching
+ * of arbitrary URLs), and an empty stream (what instances return when YouTube refuses them too)
+ * counts as a failure. Resolves true once audio is being sent.
+ */
+async function streamViaCobalt(id: string, res: ServerResponse): Promise<boolean> {
+  const list = cfg.cobalt
+  if (!list.length) return false
+  const ac = new AbortController()
+  const onClose = () => ac.abort()
+  res.on('close', onClose)
+  running++
+  try {
+    const start = Math.floor(Math.random() * list.length)
+    const order = [...list.slice(start), ...list.slice(0, start)]
+    for (let round = 0; round < 2; round++) {
+      for (const origin of order) {
+        if (ac.signal.aborted) return true
+        try {
+          if (await cobaltAttempt(origin, id, round === 0 ? 'best' : 'mp3', res, ac.signal)) {
+            console.log(`[cobalt] ${id} ok via ${origin}`)
+            return true
+          }
+        } catch (e) {
+          if (res.headersSent) {
+            res.destroy()
+            return true
+          }
+          console.warn(`[cobalt] ${origin}: ${e instanceof Error ? e.message : String(e)}`)
+        }
+      }
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+    return false
+  } finally {
+    running--
+    res.off('close', onClose)
+  }
+}
+
+async function cobaltAttempt(origin: string, id: string, format: 'best' | 'mp3', res: ServerResponse, signal: AbortSignal): Promise<boolean> {
+  const r = await fetch(`${origin}/`, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'User-Agent': 'keysong',
+      ...(cfg.cobaltKey ? { Authorization: `Api-Key ${cfg.cobaltKey}` } : {}),
+    },
+    body: JSON.stringify({ url: `https://www.youtube.com/watch?v=${id}`, downloadMode: 'audio', audioFormat: format, audioBitrate: '128' }),
+    redirect: 'error',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+  })
+  const text = await r.text()
+  if (text.length > 64 * 1024) throw new Error('response too large')
+  const j = JSON.parse(text) as { status?: unknown; url?: unknown; filename?: unknown; error?: { code?: unknown } }
+  if ((j.status !== 'tunnel' && j.status !== 'redirect') || typeof j.url !== 'string') {
+    throw new Error(typeof j.error?.code === 'string' ? j.error.code : `status ${r.status}`)
+  }
+  const url = new URL(j.url)
+  if (url.protocol !== 'https:' || url.origin !== origin) throw new Error('download link not on the instance')
+  const name = typeof j.filename === 'string' ? j.filename : ''
+  const m = /^(.*)\.([a-z0-9]{2,4})$/i.exec(name.trim())
+  const title = ((m ? m[1] : name).trim() || 'YouTube video').slice(0, 200)
+  const ext = (m?.[2] ?? '').toLowerCase()
+
+  const dl = await fetch(url, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(cfg.jobTimeoutMs)]) })
+  if (!dl.ok || !dl.body) throw new Error(`download HTTP ${dl.status}`)
+  const reader = dl.body.getReader()
+  // hold back the first 16 KB: an empty or tiny stream means the instance failed
+  const head: Uint8Array[] = []
+  let got = 0
+  let done = false
+  while (got < 16_384) {
+    const c = await reader.read()
+    if (c.done) {
+      done = true
+      break
+    }
+    head.push(c.value)
+    got += c.value.length
+  }
+  if (got < 10_000) {
+    void reader.cancel()
+    throw new Error('empty audio')
+  }
+  const type = (dl.headers.get('content-type') ?? '').split(';')[0]
+  res.writeHead(200, {
+    'Content-Type': /^(audio|video)\/[\w.+-]+$/.test(type) ? type : (AUDIO_MIME[ext] ?? 'application/octet-stream'),
+    'X-Title': encodeURIComponent(title),
+    'X-Duration': '0',
+  })
+  for (const c of head) res.write(c)
+  let sent = got
+  while (!done) {
+    const c = await reader.read()
+    if (c.done) break
+    sent += c.value.length
+    if (sent > cfg.maxBytes) {
+      void reader.cancel()
+      res.destroy()
+      return true
+    }
+    if (!res.write(c.value)) await new Promise((r) => res.once('drain', r))
+  }
+  res.end()
+  return true
 }
 
 // ---------------- handler ----------------
@@ -484,11 +631,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     if (running >= cfg.maxConcurrent) return sendJson(res, 429, { error: 'The server is busy. Try again in a moment.' })
     if (globalLimited()) return sendJson(res, 429, { error: 'This server has reached its hourly conversion limit. Try again later.' })
     const tries = routes()
+    const fallback = cfg.cobalt.length > 0
+    let lastErr: HttpError | null = null
     for (let i = 0; i < tries.length; i++) {
       if (res.destroyed) return
       if (i > 0) await new Promise((r) => setTimeout(r, 1500))
-      if ((await streamAudio(id, res, tries[i], i + 1 < tries.length)) === 'done') return
+      const out = await streamAudio(id, res, tries[i], fallback || i + 1 < tries.length)
+      if (out === 'done') return
+      lastErr = out
     }
+    if (res.destroyed) return
+    if (await streamViaCobalt(id, res)) return
+    const err = lastErr ?? new HttpError(502, 'Could not fetch audio from YouTube. Try again later, or upload the audio file.')
+    sendJson(res, err.status, { error: err.message })
   } catch (e) {
     if (e instanceof HttpError) return sendJson(res, e.status, { error: e.message })
     console.error('[yt] unexpected error', e)

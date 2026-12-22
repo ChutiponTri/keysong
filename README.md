@@ -86,6 +86,8 @@ Development: `npm run server` (API on :8787) and `npm run dev` (app on http://lo
 | `MAX_CONCURRENT` | `4` | simultaneous downloads |
 | `YTDLP_COOKIES_FROM_BROWSER` | none | `firefox`, `chrome`, …: use the YouTube login of a browser on this computer. Strongest fix if YouTube starts bot-checking your home IP. Prefer a separate browser profile with a spare Google account |
 | `YTDLP_COOKIES` / `YTDLP_COOKIES_BASE64` | none | Netscape cookies file path / its base64 content |
+| `COBALT_INSTANCES` | two public instances | last-resort fallback when yt-dlp is blocked or not set up: comma-separated [cobalt](https://github.com/imputnet/cobalt) API servers (`https://…`). The server asks them for the audio and streams it on. Public instances are flaky and rate-limited (current ones: [instances.cobalt.best](https://instances.cobalt.best)); your own instance on another network is reliable. Empty value = off |
+| `COBALT_API_KEY` | none | API key for a cobalt instance that requires one (`Authorization: Api-Key …`) |
 | `YTDLP_PROXY` | none | outbound proxy, or a **comma-separated pool** (`http://…`, `socks5://…`): rotated, blocked attempts retried via the next |
 | `YTDLP_DIRECT_FIRST` | `0` | `1` = try your own IP first, proxies only as fallback |
 | `YTDLP_PATH` | (auto) | use this yt-dlp binary instead of the auto-managed one |
@@ -111,8 +113,10 @@ heavy advertising:
 - **Many logged-in YouTube accounts** whose cookies are rotated, plus PO tokens ("proof of origin") generated with a headless browser.
 - Dozens of download servers in many countries, and caching of popular videos.
 
-Free shortcuts (public Invidious/Piped/cobalt servers) no longer work: as of December 2026 they are blocked themselves, have their
-API turned off, or need an API key.
+Free shortcuts are unreliable: public Invidious/Piped servers are blocked or have their API off, and most public cobalt servers
+need a key. Keysong still falls back to cobalt servers that answer without one (`COBALT_INSTANCES`), but in tests (December 2026)
+they delivered audio only part of the time (2 of 6 and 0 of 6 attempts) and rate-limit quickly. They also return empty files
+when YouTube blocks them.
 
 **Ways to make Keysong always convert, best first:**
 
